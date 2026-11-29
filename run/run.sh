@@ -32,12 +32,14 @@
 #   and one question is asked for the whole list. On "no" nothing is created.
 #   і ставиться одне питання на весь список. При «ні» нічого не створюється.
 #
-# Terminal message language: LANGUAGE (environment, .env, env.txt), otherwise the system language, otherwise English.
-# Мова повідомлень у терміналі: LANGUAGE (оточення, .env, env.txt), інакше мова системи, інакше англійська.
-#   ru, uk, de, en are supported. The run_log.log journal is always in English. LANGUAGE is not exported to child
-#   Підтримуються ru, uk, de, en. Журнал run_log.log завжди англійською. LANGUAGE не експортується в дочірні
-#   processes (it is a gettext variable), the application reads it from .env.
-#   процеси (це змінна gettext), застосунок читає її з .env.
+# Terminal message language: APP_LANGUAGE (environment, .env, env.txt), otherwise the system language, otherwise English.
+# Мова повідомлень у терміналі: APP_LANGUAGE (оточення, .env, env.txt), інакше мова системи, інакше англійська.
+#   ru, uk, de, en are supported. The messages of run.sh itself in the run_log.log journal are always in English.
+#   Підтримуються ru, uk, de, en. Повідомлення самого run.sh у журналі run_log.log завжди англійською.
+#   APP_LANGUAGE is exported to child processes like the other variables. Their messages (run_program.py)
+#   APP_LANGUAGE експортується дочірнім процесам, як і інші змінні. Їхні повідомлення (run_program.py)
+#   go to the same journal in that language.
+#   потрапляють у той самий журнал цією мовою.
 #
 # After .env is created, the values in run/env.txt are cleared (names, comments and VERSION stay),
 # Після створення .env значення в run/env.txt очищаються (залишаються імена, коментарі та VERSION),
@@ -106,8 +108,8 @@ NEW_SRC=()
 NEW_CAT=()
 
 #################################### Message texts / Тексти повідомлень ####################################
-# Terminal: language LANG_CODE (M). Journal: always English (E). Missing keys fall back to English.
-# Термінал: мова LANG_CODE (M). Журнал: завжди англійська (E). Відсутні ключі беруться з англійської.
+# Terminal: language LANG_CODE (M). Journal entries of run.sh: always English (E). Missing keys fall back to English.
+# Термінал: мова LANG_CODE (M). Записи run.sh у журналі: завжди англійська (E). Відсутні ключі беруться з англійської.
 # Strings are printf formats: %s inserts parameters, \n is a line break.
 # Рядки — формат для printf: %s підставляє параметри, \n — перенесення рядка.
 
@@ -420,9 +422,9 @@ locale_lang() {
 # Попередня мова: оточення → .env → env.txt → система
 early_language() {
     local raw=""
-    if [ "$IGNORE_ENV" != true ]; then raw="${LANGUAGE:-}"; fi
-    if [ -z "$raw" ]; then raw="${ENVF_VAL[LANGUAGE]:-}"; fi
-    if [ -z "$raw" ]; then raw="${TXT_VAL[LANGUAGE]:-}"; fi
+    if [ "$IGNORE_ENV" != true ]; then raw="${APP_LANGUAGE:-}"; fi
+    if [ -z "$raw" ]; then raw="${ENVF_VAL[APP_LANGUAGE]:-}"; fi
+    if [ -z "$raw" ]; then raw="${TXT_VAL[APP_LANGUAGE]:-}"; fi
     if [ -z "$raw" ]; then
         locale_lang
         raw="$REPLY"
@@ -771,8 +773,8 @@ load_envf() {
 # Lines starting with "#" are comments for .env, the others are variable names (order = order in .env)
 # Рядки на «#» — коментарі для .env, решта — імена змінних (порядок = порядок у .env)
 OPT_SPEC=(
-    $'# Language of run.sh messages (ru, uk, de, en). Empty = system language\n# Мова повідомлень run.sh (ru, uk, de, en). Порожньо — мова системи'
-    LANGUAGE
+    $'# Language of run.sh and run_program.py messages (ru, uk, de, en). Empty = system language\n# Мова повідомлень run.sh і run_program.py (ru, uk, de, en). Порожньо — мова системи'
+    APP_LANGUAGE
     $'# Weather site (OPENWEATHERMAP, TOMORROW, OPEN_METEO or MET_NO)\n# Сайт погоди (OPENWEATHERMAP, TOMORROW, OPEN_METEO або MET_NO)'
     SITE_WEATHER
     $'# City coordinates for the weather site:\n# Координати міста для сайту погоди:'
@@ -809,7 +811,7 @@ PATH_VARS=(DB_DIR VENV_DIR LOG_DIR WORK_LOG API_LOG BACKUP)
 # Результат у REPLY (без підпроцесів)
 get_default() {
     case "$1" in
-        LANGUAGE)          locale_lang ;;
+        APP_LANGUAGE)      locale_lang ;;
         SITE_WEATHER)      REPLY="MET_NO" ;;
         LOCATION_LAT)      REPLY="50.4501" ;;
         LOCATION_LON)      REPLY="30.5234" ;;
@@ -1042,7 +1044,7 @@ detect_first_start() {
     fi
     if [ -f "$ENV_FILE" ]; then return 0; fi
     for n in "${REQ_NAMES[@]}" "${OPT_NAMES[@]}"; do
-        if [ "$n" != "LANGUAGE" ] && [ -n "${!n:-}" ]; then return 0; fi
+        if [ -n "${!n:-}" ]; then return 0; fi
     done
     FIRST_START=true
     return 0
@@ -1106,8 +1108,8 @@ resolve_config() {
 
     # 3a. Language: ru, uk or en
     # 3a. Мова: ru, uk або en
-    normalize_lang "${FINAL[LANGUAGE]}"
-    FINAL[LANGUAGE]="$REPLY"
+    normalize_lang "${FINAL[APP_LANGUAGE]}"
+    FINAL[APP_LANGUAGE]="$REPLY"
     set_language "$REPLY"
 
     # 4. PROJECT_DIR: .env/environment from another project -> reset only the paths
@@ -1189,10 +1191,10 @@ resolve_config() {
         fi
     fi
 
-    # 9. Export (LANGUAGE is not exported: it is a gettext variable, the application reads it from .env)
-    # 9. Експорт (LANGUAGE не експортуємо: це змінна gettext, застосунок читає її з .env)
+    # 9. Export
+    # 9. Експорт
     for n in "${OPT_NAMES[@]}"; do
-        if [ "$n" != "LANGUAGE" ]; then export "$n=${FINAL[$n]}"; fi
+        export "$n=${FINAL[$n]}"
     done
     export VERSION
     RUN_LOG="${RUN_LOG:-${FINAL[LOG_DIR]}/run_log.log}"
@@ -1412,11 +1414,9 @@ note "RUN migrator.py"
 echo "################################----------- migrator.py #############################"
 "$PY" run/migrator.py
 
-# Option -calc: database backup, calculation and exit without starting main.py
-# Параметр -calc: резервна копія БД, розрахунок і вихід без запуску main.py
+# Option -calc: calculation and exit without starting main.py
+# Параметр -calc: розрахунок і вихід без запуску main.py
 if [ "$MODE_CALC" = true ]; then
-    note "Database backup before calculations"
-    "$PY" -c "import sys; sys.path.insert(0, 'run'); import run_program as r; sys.exit(0 if r.create_backup(r.database_file, r.backup_dir) else 1)"
     note "RUN initial_calculations.py"
     echo "################################----------- initial_calculations.py #############################"
     PYTHONPATH="$DIR_PATH${PYTHONPATH:+:$PYTHONPATH}" "$PY" "$CALC_FILE"
