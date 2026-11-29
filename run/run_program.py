@@ -67,188 +67,161 @@ def create_table(db_path, table_name, fields):
         return False
 
 
-def create_backup(source_file, backup_dir, max_backups=100):
-    try:
-        if not os.path.isfile(source_file):
-            raise FileNotFoundError(f"Файл не найден: {source_file}")
-
-        os.makedirs(backup_dir, exist_ok=True)
-
-        filename = os.path.basename(source_file)
-        name, ext = os.path.splitext(filename)
-
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        backup_name = f"{name}_{timestamp}{ext}"
-        backup_path = os.path.join(backup_dir, backup_name)
-
-        with open(source_file, "rb") as src, open(backup_path, "wb") as dst:
-            dst.write(src.read())
-
-        prefix = f"{name}_"
-        backups = [
-            f
-            for f in os.listdir(backup_dir)
-            if f.startswith(prefix) and f.endswith(ext)
-        ]
-
-        if len(backups) > max_backups - 1:
-            backups.sort()
-            for old_backup in backups[:-max_backups]:
-                os.remove(os.path.join(backup_dir, old_backup))
-                print(f"Удалён старый бэкап: {old_backup}")
-
-        print(f"Резервная копия создана: {backup_path}")
-        return backup_path
-
-    except Exception as e:
-        print(f"Ошибка: {e}")
-        return None
-
-
 if __name__ == "__main__":
 
     check_or_create_database(database_file)
 
-    # Создаём таблицу settings_table
+# Создаём таблицу settings_table    
     fields_db = """ (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         timestamp TEXT,
-        mode TEXT, 
-        interval_seconds INTEGER,
-        previous_interval_in_seconds INTEGER,
-        max_retries INTEGER, 
-        website_return_time INTEGER, 
-        t_floor_mac_diff REAL, 
-        absolute_humidity_tolerance REAL,
-        minimum_humidity  REAL,
-        target_rh REAL,
-        dangerous_humidity REAL,
-        price_gas REAL,
-        hot_water_per_hour REAL,
-        minimum_temperature  REAL,
+        mode TEXT,  
+        interval_seconds INTEGER, 
+        previous_interval_in_seconds INTEGER, 
+        max_retries INTEGER,     
+        website_return_time INTEGER,    
+        absolute_humidity_tolerance REAL,  
+        minimum_humidity  REAL, 
+        target_rh REAL,   
+        dangerous_humidity REAL,   
+        price_gas REAL,   
+        hot_water_per_hour REAL, 
+        minimum_temperature  REAL, 
         target_temperature REAL,
         maximum_temperature REAL,
         hysteresis_temperature REAL,
-        programmer_mode TEXT
-        )
-        """
+        programmer_mode TEXT,
+        humidity_programmer BOOLEAN
+        ) """
+
     create_table(db_path=database_file, table_name="settings_table", fields=fields_db)
 
-    # Создаём таблицу table_sensor_data
+# Создаём таблицу name_sensor
+    fields_db = """ (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        mac TEXT,
+        room TEXT,
+        height REAL NOT NULL DEFAULT 0.0,
+        role TEXT NOT NULL DEFAULT 'monitor',
+        is_real BOOLEAN NOT NULL DEFAULT 1,
+        branch INTEGER NOT NULL DEFAULT 0,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        enabled BOOLEAN NOT NULL DEFAULT 1,
+        updated_at TEXT
+    ) """
+
+    create_table(db_path=database_file, table_name="name_sensor", fields=fields_db)
+
+# Создаём таблицу table_sensor_data
     fields_db = """ (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         timestamp TEXT NOT NULL,
-        street_temp REAL,
-        basement_temp REAL,
-        floor_temp REAL,
-        street_humi REAL,
-        basement_humi REAL,
-        floor_humi REAL,
-        a_street_humi REAL,
-        a_basement_humi REAL,
-        a_floor_humi REAL,
-        street_voltage REAL,
-        basement_voltage REAL,
-        floor_voltage REAL,
-        sensor_or_calc_street BOOLEAN,
-        sensor_or_calc_basement BOOLEAN,
-        sensor_or_calc_floor BOOLEAN
-    )
-    """
+        temp_1 REAL,
+        humi_1 REAL,
+        a_humi_1 REAL,
+        dp_1 REAL,
+        voltage_1 REAL,
+        sensor_or_calc_1 BOOLEAN
+    ) """
+
     create_table(
         db_path=database_file, table_name="table_sensor_data", fields=fields_db
     )
 
-    # Создаём таблицу gas_table # coefficient_gas_hour REAL,
+# Создаём таблицу gas_table
     fields_db = """ (
         id INTEGER PRIMARY KEY REFERENCES table_sensor_data(id) ON DELETE CASCADE,
-        timestamp TEXT NOT NULL,        
+        timestamp TEXT NOT NULL,
         start_of_month_gas_meter REAL,
         gas_meter REAL,
         gas_difference REAL,
         average_street_temp REAL,
-        average_basement_temp REAL,
+        average_indoor_temp REAL,
         delta_T REAL,
         gas_per_hour REAL,
+        gas_per_day REAL,
         gas_per_month REAL,
+        gas_interval_hour REAL,
+        gas_interval_day REAL,
         hot_water_per_month REAL,
-        hot_water_per_hour REAL,        
+        hot_water_per_hour REAL,
         coefficient_gas REAL,
         price_gas REAL,
         cost_of_gas REAL,
         gas_forecast REAL,
         projected_price REAL
-    )
-    """
+    )  """
+
     create_table(db_path=database_file, table_name="gas_table", fields=fields_db)
 
-    # Создаём таблицу api_table
+# Создаём таблицу sensor_links
     fields_db = """ (
-        id INTEGER PRIMARY KEY REFERENCES table_sensor_data(id) ON DELETE CASCADE,
-        timestamp TEXT,
-        dp_floor REAL,
-        dp_street REAL,        
-        dp_basement REAL,
-        humidity_difference REAL,
-        vent_status BOOLEAN,
-        vent_time_val INTEGER,
-        sim_a_basement_humi REAL,
-        sim_basement_humi REAL,
-        sim_floor_humi REAL,
-        heating_delta REAL,
-        heat_status BOOLEAN,
-        floor_temp_heated REAL,
-        basement_temp_heated REAL,
-        basement_humi_heated REAL,
-        a_basement_humi_heated REAL,
-        floor_humi_heated REAL,
-        a_floor_humi_heated REAL,
-        last_graph_humidity_id INTEGER,
-        last_graph_temperature_id INTEGER
-        )
-        """
-    create_table(db_path=database_file, table_name="api_table", fields=fields_db)
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        target_sensor_id INTEGER NOT NULL,
+        source_sensor_id INTEGER NOT NULL,
+        link_type TEXT NOT NULL DEFAULT 'fallback',
+        temp_offset REAL NOT NULL DEFAULT 0.0,
+        temp_gradient_per_m REAL NOT NULL DEFAULT 0.0,
+        ah_ratio REAL NOT NULL DEFAULT 1.0,
+        priority INTEGER NOT NULL DEFAULT 1
+    ) """
+    create_table(db_path=database_file, table_name="sensor_links", fields=fields_db)
 
-    # Создаём таблицу ventilation_table
+# Создаём таблицу ventilation_table
     fields_db = """ (
         id INTEGER PRIMARY KEY REFERENCES table_sensor_data(id) ON DELETE CASCADE,
-        timestamp TEXT,
-        status_ventilation BOOLEAN,
-        stop_vent_plus INTEGER,
-        diff_before REAL,
-        diff_median REAL,
-        diff_end REAL,
-        real_pairs INTEGER,
-        basement_street_start REAL,
-        ah_ratio_median REAL
-        )
-        """
+        status_ventilation BOOLEAN NOT NULL,
+        stop_vent_plus INTEGER
+    ) """
+
     create_table(
         db_path=database_file, table_name="ventilation_table", fields=fields_db
     )
 
-    # Создаём таблицу history_of_heating
+# Создаём таблицу history_of_heating
     fields_db = """ (
         id INTEGER PRIMARY KEY REFERENCES table_sensor_data(id) ON DELETE CASCADE,
-        timestamp TEXT,
         status_heating BOOLEAN,
         stop_heat_plus INTEGER,
         automation_start BOOLEAN,
-        automation_stop BOOLEAN,
+        automation_stop BOOLEAN
+        ) """
+
+    create_table(db_path=database_file, table_name="history_of_heating", fields=fields_db)
+
+# Создаём таблицу sensor_links
+    fields_db = """ (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        target_sensor_id INTEGER NOT NULL,
+        source_sensor_id INTEGER NOT NULL,
+        link_type TEXT NOT NULL DEFAULT 'fallback',
+        temp_offset REAL NOT NULL DEFAULT 0.0,
+        temp_gradient_per_m REAL NOT NULL DEFAULT 0.0,
+        ah_ratio REAL NOT NULL DEFAULT 1.0,
+        priority INTEGER NOT NULL DEFAULT 1
+    ) """
+
+    create_table(db_path=database_file, table_name="sensor_links", fields=fields_db)
+
+# Создаём таблицу period_link_stats
+    fields_db = """ (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        period_kind TEXT NOT NULL,
+        period_id INTEGER NOT NULL,
+        link_id INTEGER NOT NULL REFERENCES sensor_links(id) ON DELETE CASCADE,
+        real_pairs INTEGER NOT NULL DEFAULT 0,
+        start_diff REAL,
         diff_before REAL,
         diff_median REAL,
         diff_end REAL,
-        real_pairs INTEGER,
-        basement_street_start REAL,
         ah_ratio_median REAL,
-        floor_temp_rise REAL
-        )
-        """
-    create_table(
-        db_path=database_file, table_name="history_of_heating", fields=fields_db
-    )
+        UNIQUE(period_kind, period_id, link_id)
+    )  """
 
-    # Таблица сырых данных с сайта (weather_site_table)
+    create_table(db_path=database_file, table_name="period_link_stats", fields=fields_db)
+
+# Таблица сырых данных с сайта (weather_site_table)
     fields_db = """ (
         id INTEGER PRIMARY KEY REFERENCES table_sensor_data(id) ON DELETE CASCADE,
         timestamp TEXT NOT NULL,
@@ -262,7 +235,7 @@ if __name__ == "__main__":
         db_path=database_file, table_name="weather_site_table", fields=fields_db
     )
 
-    # Таблица часовых калибровочных коэффициентов (hourly_coefficients_table)
+# Таблица часовых калибровочных коэффициентов (hourly_coefficients_table)
     fields_db = """ (
         hour INTEGER PRIMARY KEY,
         delta_temp REAL DEFAULT 0.0,
@@ -290,7 +263,7 @@ if __name__ == "__main__":
         except Exception as e:
             print(f"Ошибка заполнения hourly_coefficients_table: {e}")
 
-    # Создаём таблицу relay_table
+# Создаём таблицу relay_table
     fields_db = """ (
         id INTEGER PRIMARY KEY,
         timestamp_start TEXT,
@@ -299,28 +272,34 @@ if __name__ == "__main__":
         """
     create_table(db_path=database_file, table_name="relay_table", fields=fields_db)
 
-    # Создаём таблицу heating_table
+# Создаём таблицу heating_table
     fields_db = """ (
         id INTEGER PRIMARY KEY,
+        period_end TEXT,
         temperature_start REAL,
         temperature_stop REAL,
         status_heating BOOLEAN,
+        week_mode TEXT,
+        now_id INTEGER,
+        next_id INTEGER,
+        humidity_min REAL,
+        humidity_max REAL,
         updated_at TEXT
         )
         """
     create_table(db_path=database_file, table_name="heating_table", fields=fields_db)
 
-    # Создаём таблицу programmer_const
+# Создаём таблицу programmer_const
     fields_db = """ (
         id INTEGER PRIMARY KEY,
         const_min REAL,
         const_max REAL,
         updated_at TEXT
-        )
-        """
+        ) """
+    
     create_table(db_path=database_file, table_name="programmer_const", fields=fields_db)
 
-    # Создаём таблицу programmer_temporarily
+# Создаём таблицу programmer_temporarily
     fields_db = """ (
         id INTEGER PRIMARY KEY,
         temporarily REAL,
@@ -332,20 +311,18 @@ if __name__ == "__main__":
         db_path=database_file, table_name="programmer_temporarily", fields=fields_db
     )
 
-    # Создаём таблицу programmer_week.  ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su", "Mo_Su", "Mo_Fr", "Sa_Su"]
-    # day: ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"],
-    # weekdays_weekend: ["Mo_Fr", "Sa", "Su"],  weekdays: ["Mo_Fr", "Sa_Su"], week: ["Mo_Su"]
+# Создаём таблицу programmer_week.  ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su", "Mo_Su", "Mo_Fr", "Sa_Su"]
+# day: ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"],
+# weekdays_weekend: ["Mo_Fr", "Sa", "Su"],  weekdays: ["Mo_Fr", "Sa_Su"], week: ["Mo_Su"]
     fields_db = """ (
         id INTEGER PRIMARY KEY,
         week_mode TEXT,
         week_day TEXT,
         week_time TEXT,
         week_temperature REAL,
-        updated_at TEXT,
-        now_id INTEGER,
-        next_id INTEGER        
-        )
-        """
+        updated_at TEXT       
+        ) """
+    
     create_table(db_path=database_file, table_name="programmer_week", fields=fields_db)
 
 # Таблица programmer_week:  id INTEGER PRIMARY KEY, now_id INTEGER, next_id INTEGER, week_mode TEXT,
@@ -356,3 +333,14 @@ if __name__ == "__main__":
 # week_mode может принимать значения day, weekdays, weekdays_weekend, week,
 # week_day может принимать значения ["Mo", "Tu", "We", "Th", "Fr", "Mo", "Sa", "Mo_Su", "Mo_Fr", "Sa_Su"],
 # week_time в первой строке дата время окончания текущего цикла, в других строках время начала цикла.
+
+
+# Создаём таблицу programmer_humidity_const
+    fields_db_humidity = """ (
+        id INTEGER PRIMARY KEY,
+        humidity_min REAL,
+        humidity_max REAL,
+        updated_at TEXT
+        ) """
+    
+    create_table(db_path=database_file, table_name="programmer_humidity_const", fields=fields_db)
