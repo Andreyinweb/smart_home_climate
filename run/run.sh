@@ -2,57 +2,85 @@
 
 # run/run.sh
 #
-# Запуск из корня проекта:  bash run/run.sh [-new | -calc]
-#   без параметров  обычный запуск
-#   -new            общий сброс к базовым настройкам: .env, база данных, backup-файлы, журналы и заглушка
-#                   usbrelay переносятся в архив backup/reset_<время>, после чего старт как с нуля.
-#                   Виртуальное окружение не трогается. Нужен терминал и ввод слова NEW.
-#   -calc           после подготовки и миграции выполнить run/initial_calculations.py и выйти (main.py не запускается)
+# Usage from the project root:  bash run/run.sh [-new | -calc]
+# Запуск з кореня проєкту:  bash run/run.sh [-new | -calc]
+#   (no options)  normal start
+#   (без параметрів)  звичайний запуск
+#   -new            full reset to base settings: .env, database, backup files, logs and the usbrelay
+#   -new            загальне скидання до базових налаштувань: .env, база даних, backup-файли, журнали та заглушка
+#                   stub are moved to the archive backup/reset_<time>, then the start is as from scratch.
+#                   usbrelay переносяться в архів backup/reset_<час>, після чого старт як з нуля.
+#                   The virtual environment is not touched. A terminal and typing the word NEW are required.
+#                   Віртуальне середовище не чіпається. Потрібні термінал і введення слова NEW.
+#   -calc           after preparation and migration run run/initial_calculations.py and exit (main.py is not started)
+#   -calc           після підготовки та міграції виконати run/initial_calculations.py і вийти (main.py не запускається)
 #
-# Значение каждой переменной: окружение → .env → run/env.txt → значение по умолчанию.
-# Обязательны только переменные из run/env.txt ДО строки-разделителя «##########…» (сейчас только VERSION).
+# Value of each variable: environment -> .env -> run/env.txt -> default value.
+# Значення кожної змінної: оточення → .env → run/env.txt → значення за замовчуванням.
+# Only variables from run/env.txt BEFORE the separator line "##########..." are required (currently only VERSION).
+# Обовʼязкові лише змінні з run/env.txt ДО рядка-роздільника «##########…» (зараз лише VERSION).
 #
-# Автоматический режим (сервер): задана переменная окружения RUN_AUTO=true (например, в unit-файле systemd).
-#   Все вопросы получают «да», существующий .env не трогается, python/pip не ставятся (вместо этого стоп).
-# Обычный режим (разработка): любое действие только с согласия в терминале. Нет терминала — «нет».
+# Automatic mode (server): the environment variable RUN_AUTO=true is set (for example in a systemd unit file).
+# Автоматичний режим (сервер): задано змінну оточення RUN_AUTO=true (наприклад, в unit-файлі systemd).
+#   All questions are answered "yes", an existing .env is not touched, python/pip are not installed (stop instead).
+#   Усі питання отримують «так», наявний .env не чіпається, python/pip не встановлюються (замість цього зупинка).
+# Normal mode (development): every action only with consent in the terminal. No terminal means "no".
+# Звичайний режим (розробка): будь-яка дія лише зі згоди в терміналі. Немає терміналу — «ні».
 #
-# Первый старт (нет .env и нет переменных проекта в окружении): показывается список действий
-#   и задаётся один вопрос на весь список. При «нет» ничего не создаётся.
+# First start (no .env and no project variables in the environment): the list of actions is shown
+# Перший старт (немає .env і немає змінних проєкту в оточенні): показується список дій
+#   and one question is asked for the whole list. On "no" nothing is created.
+#   і ставиться одне питання на весь список. При «ні» нічого не створюється.
 #
-# Язык сообщений в терминале: LANGUAGE (окружение, .env, env.txt), иначе язык системы, иначе английский.
-#   Поддерживаются ru, uk, en. Журнал run_log.log всегда на английском. LANGUAGE в дочерние процессы
-#   не экспортируется (это переменная gettext), приложение читает её из .env.
+# Terminal message language: LANGUAGE (environment, .env, env.txt), otherwise the system language, otherwise English.
+# Мова повідомлень у терміналі: LANGUAGE (оточення, .env, env.txt), інакше мова системи, інакше англійська.
+#   ru, uk, de, en are supported. The run_log.log journal is always in English. LANGUAGE is not exported to child
+#   Підтримуються ru, uk, de, en. Журнал run_log.log завжди англійською. LANGUAGE не експортується в дочірні
+#   processes (it is a gettext variable), the application reads it from .env.
+#   процеси (це змінна gettext), застосунок читає її з .env.
 #
-# После создания .env значения в run/env.txt очищаются (остаются имена, комментарии и VERSION),
-# чтобы данные не попали в git.
+# After .env is created, the values in run/env.txt are cleared (names, comments and VERSION stay),
+# Після створення .env значення в run/env.txt очищаються (залишаються імена, коментарі та VERSION),
+# so that the data does not end up in git.
+# щоб дані не потрапили в git.
 #
+# usbrelay relay (/usr/local/bin/usbrelay):
 # Реле usbrelay (/usr/local/bin/usbrelay):
-#   Заглушка run/stub.txt ставится только в обычном режиме и только при APP_ENV=DEVELOPMENT.
-#   В режиме AUTO или при любом другом APP_ENV наша заглушка удаляется (файл без маркера не трогается).
-#   APP_ENV по умолчанию: DEVELOPMENT в обычном режиме, STAGING в режиме AUTO.
-#   Если при APP_ENV=DEVELOPMENT из .env по адресу лежит реальный usbrelay (не заглушка),
-#   APP_ENV заменяется на STAGING (в .env тоже) с предупреждением в журнале.
-#   Если APP_ENV=DEVELOPMENT взят по умолчанию (первый запуск), заглушка при реальном реле не ставится,
-#   а замена на STAGING произойдёт при следующем запуске.
+#   The stub run/stub.txt is installed only in normal mode and only with APP_ENV=DEVELOPMENT.
+#   Заглушка run/stub.txt ставиться лише у звичайному режимі і лише при APP_ENV=DEVELOPMENT.
+#   In AUTO mode or with any other APP_ENV our stub is removed (a file without the marker is not touched).
+#   У режимі AUTO або при будь-якому іншому APP_ENV наша заглушка видаляється (файл без маркера не чіпається).
+#   APP_ENV default: DEVELOPMENT in normal mode, STAGING in AUTO mode.
+#   APP_ENV за замовчуванням: DEVELOPMENT у звичайному режимі, STAGING у режимі AUTO.
+#   If APP_ENV=DEVELOPMENT but the real usbrelay (not the stub) is at that path,
+#   Якщо при APP_ENV=DEVELOPMENT за цією адресою лежить справжній usbrelay (не заглушка),
+#   APP_ENV is replaced with STAGING (in .env too) with a warning in the journal.
+#   APP_ENV замінюється на STAGING (у .env теж) з попередженням у журналі.
+#   If APP_ENV=DEVELOPMENT is the default (first start), the stub is not installed over a real relay,
+#   Якщо APP_ENV=DEVELOPMENT узято за замовчуванням (перший запуск), заглушка при справжньому реле не ставиться,
+#   and the replacement with STAGING happens on the next start.
+#   а заміна на STAGING відбудеться при наступному запуску.
 
 set -Eeo pipefail
 
-# Исходные потоки: 3 = stdout, 4 = stderr (терминал), 5 = stdin
+# Original streams: 3 = stdout, 4 = stderr (terminal), 5 = stdin
+# Початкові потоки: 3 = stdout, 4 = stderr (термінал), 5 = stdin
 exec 3>&1 4>&2 5<&0
 
 DIR_PATH="$PWD"
 ENV_FILE="$DIR_PATH/.env"
 ENV_TXT="$DIR_PATH/run/env.txt"
 CALC_FILE="$DIR_PATH/run/initial_calculations.py"
-SEP_LINE='########################## Не обязательные переменные  ########################################'
+SEP_LINE='########################## Optional variables / Необовʼязкові змінні ##########################'
 RE_SEP='^[[:space:]]*#{10,}'
 RE_VER='^[0-9]+(\.[0-9]+)*$'
 
+# usbrelay stub
 # Заглушка usbrelay
 RELAY_BIN="/usr/local/bin/usbrelay"
 STUB_SRC="$DIR_PATH/run/stub.txt"
-STUB_MARK="usbrelay_mock_state"             # строка-маркер: есть в stub.txt, по ней узнаём свою заглушку
-STUB_STATE="/tmp/usbrelay_mock_state.json"  # файл состояния заглушки (см. stub.txt)
+STUB_MARK="usbrelay_mock_state"             # marker line: present in stub.txt, identifies our stub / рядок-маркер: є в stub.txt, за ним впізнаємо свою заглушку
+STUB_STATE="/tmp/usbrelay_mock_state.json"  # stub state file (see stub.txt) / файл стану заглушки (див. stub.txt)
 APP_ENV_DEFAULTED=false
 APP_ENV_DOWNGRADED=false
 
@@ -63,10 +91,10 @@ esac
 
 MODE_NEW=false
 MODE_CALC=false
-IGNORE_ENV=false     # true после -new: переменные окружения не используются
-FORCE_FIRST=false    # true после -new: считать старт первым
+IGNORE_ENV=false     # true after -new: environment variables are not used / true після -new: змінні оточення не використовуються
+FORCE_FIRST=false    # true after -new: treat the start as the first one / true після -new: вважати старт першим
 FIRST_START=false
-PRECONSENT=false     # true после согласия со списком первого старта
+PRECONSENT=false     # true after consent to the first-start list / true після згоди зі списком першого старту
 HAVE_ENVF=false
 FIXED=false
 LANG_CODE="en"
@@ -77,9 +105,11 @@ defaulted=()
 NEW_SRC=()
 NEW_CAT=()
 
-#################################### Тексты сообщений ####################################
-# Терминал: язык LANG_CODE (M). Журнал: всегда английский (E). Недостающие ключи берутся из английского.
-# Строки — формат для printf: %s подставляет параметры, \n — перевод строки.
+#################################### Message texts / Тексти повідомлень ####################################
+# Terminal: language LANG_CODE (M). Journal: always English (E). Missing keys fall back to English.
+# Термінал: мова LANG_CODE (M). Журнал: завжди англійська (E). Відсутні ключі беруться з англійської.
+# Strings are printf formats: %s inserts parameters, \n is a line break.
+# Рядки — формат для printf: %s підставляє параметри, \n — перенесення рядка.
 
 lang_en() {
     M[usage]='Usage: bash run/run.sh [-new | -calc]\n  (no options)  normal start\n  -new          full reset to base settings (everything is moved to backup/reset_<time>)\n  -calc         after preparation run run/initial_calculations.py and exit'
@@ -267,7 +297,70 @@ lang_uk() {
     M[calc_done]='Розрахунок завершено.'
 }
 
-# Результат в REPLY (без подпроцессов): msg — на языке терминала, msg_en — английский для журнала
+lang_de() {
+    M[usage]='Verwendung: bash run/run.sh [-new | -calc]\n  (ohne Optionen)  normaler Start\n  -new             vollständiges Zurücksetzen auf die Grundeinstellungen (alles wird nach backup/reset_<Zeit> verschoben)\n  -calc            nach der Vorbereitung run/initial_calculations.py ausführen und beenden'
+    M[bad_arg]='Unbekannte Option: %s'
+    M[both_modes]='Die Optionen -new und -calc können nicht zusammen verwendet werden.'
+    M[new_auto]='-new funktioniert nicht im automatischen Modus (RUN_AUTO): niemand kann bestätigen.'
+    M[need_tty]='-new benötigt ein Terminal zur Bestätigung.'
+    M[app_running]='Die Anwendung läuft (app.main). Bitte beenden und erneut versuchen.'
+    M[calc_missing]='Datei %s nicht gefunden.'
+    M[no_env_txt]='Datei %s nicht gefunden (run.sh aus dem Projektordner starten).'
+    M[no_version_section]='Der Pflichtteil von %s muss VERSION enthalten.'
+    M[req_missing]='Pflichtvariable %s ist leer (in Umgebung, .env oder run/env.txt setzen).'
+    M[bad_version]="Ungültige VERSION='%s' (erwartet z. B. 3.0.0)."
+    M[first_title]='Erster Start. Folgende Aktionen werden ausgeführt:'
+    M[first_python]='Python %s (wird bei Bedarf mit sudo installiert) und venv/pip-Pakete'
+    M[first_venv]='Virtuelle Umgebung %s und Pakete aus requirements.txt'
+    M[first_env]='Datei .env (Werte stammen aus run/env.txt, danach wird run/env.txt geleert)'
+    M[first_logs]='Protokolle: %s'
+    M[first_db]='Datenbank: %s, Backup-Ordner: %s'
+    M[first_stub]='usbrelay-Platzhalter in %s (APP_ENV=DEVELOPMENT, sudo)'
+    M[first_ask]='Alle genannten Aktionen ausführen?'
+    M[first_declined]='Abgebrochen. Es wurde nichts angelegt.'
+    M[q_mkdir]='Ordner %s anlegen?'
+    M[q_mkfile]='Datei %s anlegen?'
+    M[q_pkg]="Paket '%s' installieren?"
+    M[q_python]='%s installieren?'
+    M[q_venv]='Virtuelle Umgebung %s anlegen?'
+    M[q_stub]='APP_ENV=DEVELOPMENT: usbrelay-Platzhalter nach %s installieren (sudo)?'
+    M[q_envcreate]='Datei .env nicht gefunden. Anlegen?'
+    M[q_envrewrite]='In .env fehlen Variablen oder Werte wurden korrigiert. .env nach Vorlage neu schreiben (unbekannte Variablen werden entfernt)?'
+    M[q_project_dir]="PROJECT_DIR='%s', das Projekt liegt aber in '%s'. Pfade (%s) auf Standardwerte setzen?"
+    M[q_site]="SITE_WEATHER='%s' ist unbekannt. Durch MET_NO ersetzen?"
+    M[d_project_dir]="Die Pfade zeigen auf ein anderes Projekt ('%s'). PROJECT_DIR oder die Pfade korrigieren."
+    M[d_site]="Unbekannter SITE_WEATHER='%s' (erlaubt: OPENWEATHERMAP, TOMORROW, OPEN_METEO, MET_NO)."
+    M[d_env_write]='%s konnte nicht geschrieben werden'
+    M[d_log]='Protokoll %s konnte nicht geöffnet werden'
+    M[d_dir]='Ordner %s wurde nicht angelegt'
+    M[d_file]='Datei %s wurde nicht angelegt'
+    M[d_pkg_auto]="Paket '%s' ist nicht installiert. Im automatischen Modus werden keine Pakete installiert."
+    M[d_pkg]="Paket '%s' ist nicht installiert."
+    M[d_py_auto]='%s nicht gefunden. Im automatischen Modus wird Python nicht installiert.'
+    M[d_py_cancel]='Installation von %s abgebrochen.'
+    M[d_pip]='pip ist nicht installiert.'
+    M[d_venv_mod]='Das venv-Modul für %s ist nicht installiert.'
+    M[d_stub_rm]='Platzhalter %s konnte nicht entfernt werden (sudo nötig). Bitte manuell entfernen.'
+    M[d_stub_inst]='Platzhalter konnte nicht nach %s installiert werden (sudo nötig).'
+    M[d_stub_src]='%s nicht gefunden: wird bei APP_ENV=DEVELOPMENT benötigt.'
+    M[d_stub_mark]="%s enthält die Markierung '%s' nicht: ein solcher Platzhalter lässt sich später nicht sicher entfernen."
+    M[d_tmp]='Temporäre Datei konnte nicht angelegt werden.'
+    M[d_new_mv]='%s konnte nicht ins Archiv verschoben werden.'
+    M[err_trap]='run.sh: Fehler (Code %s), Zeile %s. Details: %s'
+    M[new_title]='ZURÜCKSETZEN AUF GRUNDEINSTELLUNGEN. Folgendes wird ins Archiv verschoben:'
+    M[new_stub]='usbrelay-Platzhalter %s wird entfernt (sudo)'
+    M[new_archive]='Archivordner: %s'
+    M[new_keep]='Die virtuelle Umgebung (%s) bleibt unberührt.'
+    M[new_confirm]='Zum Bestätigen NEW eingeben (alles andere bricht ab): '
+    M[new_cancel]='Abgebrochen. Nichts wurde geändert.'
+    M[new_nothing]='Nichts zu archivieren. Weiter wie bei einem ersten Start.'
+    M[new_done]='Ins Archiv verschoben: %s'
+    M[yn_invalid]='Bitte y/n eingeben'
+    M[calc_done]='Berechnung abgeschlossen.'
+}
+
+# Result in REPLY (no subprocesses): msg - in the terminal language, msg_en - English for the journal
+# Результат у REPLY (без підпроцесів): msg — мовою терміналу, msg_en — англійською для журналу
 msg() {
     local key="$1"
     shift
@@ -291,10 +384,12 @@ set_language() {
     case "$LANG_CODE" in
         ru) lang_ru ;;
         uk) lang_uk ;;
+        de) lang_de ;;
     esac
 }
 
-# Значение языка → ru / uk / en (REPLY). Вид ru_RU.UTF-8, ru_RU:ru, RU → ru; неизвестный язык → en
+# Language value -> ru / uk / de / en (REPLY). Forms ru_RU.UTF-8, ru_RU:ru, RU -> ru; unknown language -> en
+# Значення мови → ru / uk / de / en (REPLY). Вигляд ru_RU.UTF-8, ru_RU:ru, RU → ru; невідома мова → en
 normalize_lang() {
     local v="${1%%:*}"
     v="${v,,}"
@@ -302,11 +397,13 @@ normalize_lang() {
     case "$v" in
         ru) REPLY="ru" ;;
         uk|ua) REPLY="uk" ;;
+        de) REPLY="de" ;;
         *) REPLY="en" ;;
     esac
 }
 
-# Язык системы (REPLY): LC_ALL → LC_MESSAGES → LANG
+# System language (REPLY): LC_ALL -> LC_MESSAGES -> LANG
+# Мова системи (REPLY): LC_ALL → LC_MESSAGES → LANG
 locale_lang() {
     local v
     REPLY=""
@@ -319,7 +416,8 @@ locale_lang() {
     return 0
 }
 
-# Предварительный язык: окружение → .env → env.txt → система
+# Preliminary language: environment -> .env -> env.txt -> system
+# Попередня мова: оточення → .env → env.txt → система
 early_language() {
     local raw=""
     if [ "$IGNORE_ENV" != true ]; then raw="${LANGUAGE:-}"; fi
@@ -333,9 +431,11 @@ early_language() {
     set_language "$REPLY"
 }
 
-#################################### Журнал ####################################
-# До загрузки конфигурации LOG_DIR неизвестен, поэтому сообщения копятся в LOG_BUF
-# и сбрасываются в run_log.log сразу после его открытия. Журнал создаётся только после согласия на первый старт.
+#################################### Journal / Журнал ####################################
+# Before the configuration is loaded LOG_DIR is unknown, so messages are collected in LOG_BUF
+# До завантаження конфігурації LOG_DIR невідомий, тому повідомлення накопичуються в LOG_BUF
+# and flushed to run_log.log right after it is opened. The journal is created only after consent to the first start.
+# і скидаються в run_log.log одразу після його відкриття. Журнал створюється лише після згоди на перший старт.
 LOG_READY=false
 LOG_ALLOWED=false
 LOG_BUF=""
@@ -358,7 +458,8 @@ open_log() {
     LOG_READY=true
 }
 
-# Ошибка до открытия журнала: только в терминал
+# Error before the journal is opened: terminal only
+# Помилка до відкриття журналу: лише в термінал
 fail() {
     local key="$1"
     shift
@@ -367,7 +468,8 @@ fail() {
     exit 1
 }
 
-# Ошибка: в терминал (fd 4) и в журнал, затем стоп
+# Error: to the terminal (fd 4) and to the journal, then stop
+# Помилка: у термінал (fd 4) і в журнал, потім зупинка
 die() {
     local key="$1" text
     shift
@@ -389,13 +491,14 @@ on_err() {
 
 trap 'on_err "$?" "$LINENO" "$BASH_COMMAND"' ERR
 
-#################################### Терминал, вопросы ####################################
+#################################### Terminal, questions / Термінал, питання ####################################
 has_terminal() {
     if ( : </dev/tty ) 2>/dev/null; then return 0; fi
     [ -t 5 ]
 }
 
-# Строка с терминала в REPLY. Код 1 — терминала нет или ввод закрыт.
+# Line from the terminal into REPLY. Code 1 means no terminal or input closed.
+# Рядок з терміналу в REPLY. Код 1 — терміналу немає або ввід закрито.
 tty_read() {
     local prompt="$1"
     REPLY=""
@@ -411,7 +514,8 @@ tty_read() {
     return 0
 }
 
-# Строка в терминал (если терминала нет — в исходный stdout)
+# Line to the terminal (if there is no terminal, to the original stdout)
+# Рядок у термінал (якщо терміналу немає — в початковий stdout)
 tty_out() {
     if ( : </dev/tty ) 2>/dev/null; then
         printf '%s\n' "$1" > /dev/tty
@@ -420,7 +524,8 @@ tty_out() {
     fi
 }
 
-# Вопрос да/нет: $1 — ключ текста, дальше параметры. AUTO — всегда «да»; нет терминала — «нет».
+# Yes/no question: $1 is the text key, then parameters. AUTO always means "yes"; no terminal means "no".
+# Питання так/ні: $1 — ключ тексту, далі параметри. AUTO — завжди «так»; немає терміналу — «ні».
 ask_confirm() {
     local key="$1" q en_q answer
     shift
@@ -439,8 +544,8 @@ ask_confirm() {
         fi
         answer="$REPLY"
         case "$answer" in
-            y|Y|yes|Yes|YES|д|Д|да|Да|ДА|так|Так|ТАК|т|Т) return 0 ;;
-            n|N|no|No|NO|н|Н|нет|Нет|НЕТ|ні|Ні|НІ|"") return 1 ;;
+            y|Y|yes|Yes|YES|д|Д|да|Да|ДА|так|Так|ТАК|т|Т|j|J|ja|Ja|JA) return 0 ;;
+            n|N|no|No|NO|н|Н|нет|Нет|НЕТ|ні|Ні|НІ|nein|Nein|NEIN|"") return 1 ;;
             *)
                 msg yn_invalid
                 tty_out "$REPLY"
@@ -449,7 +554,8 @@ ask_confirm() {
     done
 }
 
-# Вопрос по действию из списка первого старта: после согласия со списком не задаётся
+# Question for an action from the first-start list: not asked after the list was approved
+# Питання щодо дії зі списку першого старту: після згоди зі списком не ставиться
 ask_listed() {
     if [ "$PRECONSENT" = true ]; then
         msg_en "$@"
@@ -459,7 +565,8 @@ ask_listed() {
     ask_confirm "$@"
 }
 
-# Команда с правами root: root — напрямую; AUTO — sudo без пароля (-n, чтобы не зависнуть); иначе обычный sudo
+# Command with root rights: root runs it directly; AUTO uses sudo without a password (-n, to avoid hanging); otherwise plain sudo
+# Команда з правами root: root — напряму; AUTO — sudo без пароля (-n, щоб не зависнути); інакше звичайний sudo
 run_sudo() {
     if [ "$(id -u)" -eq 0 ]; then
         "$@"
@@ -530,17 +637,22 @@ check_or_create_file() {
     return 1
 }
 
-# Запущено ли приложение (python -m app.main)
+# Whether the application is running (python -m app.main)
+# Чи запущено застосунок (python -m app.main)
 app_running() {
     if ! command -v pgrep &>/dev/null; then return 1; fi
     pgrep -f -- 'm app\.main' &>/dev/null
 }
 
-#################################### Заглушка usbrelay ####################################
-# Состояние файла $RELAY_BIN → REPLY:
-#   none    — файла нет
-#   stub    — наша заглушка (обычный файл с маркером $STUB_MARK)
-#   foreign — любой другой файл (реальный usbrelay, ссылка и т.п.): его не трогаем
+#################################### usbrelay stub / Заглушка usbrelay ####################################
+# State of the file $RELAY_BIN -> REPLY:
+# Стан файлу $RELAY_BIN → REPLY:
+#   none    - no file
+#   none    — файлу немає
+#   stub    - our stub (a regular file with the marker $STUB_MARK)
+#   stub    — наша заглушка (звичайний файл з маркером $STUB_MARK)
+#   foreign - any other file (real usbrelay, a link, etc.): we do not touch it
+#   foreign — будь-який інший файл (справжній usbrelay, посилання тощо): його не чіпаємо
 relay_state() {
     if [ ! -e "$RELAY_BIN" ] && [ ! -L "$RELAY_BIN" ]; then
         REPLY="none"
@@ -551,13 +663,15 @@ relay_state() {
     fi
 }
 
-# Установка/удаление заглушки по итоговому APP_ENV и режиму
+# Install/remove the stub according to the final APP_ENV and mode
+# Встановлення/видалення заглушки за підсумковим APP_ENV і режимом
 manage_relay_stub() {
     local st tmp
     relay_state
     st="$REPLY"
 
-    # Заглушка не нужна: сервер (AUTO) или APP_ENV не DEVELOPMENT
+    # The stub is not needed: server (AUTO) or APP_ENV is not DEVELOPMENT
+    # Заглушка не потрібна: сервер (AUTO) або APP_ENV не DEVELOPMENT
     if [ "$AUTO" = true ] || [ "${FINAL[APP_ENV]}" != "DEVELOPMENT" ]; then
         if [ "$st" = stub ]; then
             note "APP_ENV=${FINAL[APP_ENV]} (AUTO=$AUTO): stub found at $RELAY_BIN, removing"
@@ -568,7 +682,8 @@ manage_relay_stub() {
         return 0
     fi
 
-    # APP_ENV=DEVELOPMENT, обычный режим
+    # APP_ENV=DEVELOPMENT, normal mode
+    # APP_ENV=DEVELOPMENT, звичайний режим
     if [ "$st" = foreign ]; then
         note "APP_ENV=DEVELOPMENT, but $RELAY_BIN is not a stub (real usbrelay): stub is not installed"
         return 0
@@ -578,7 +693,7 @@ manage_relay_stub() {
     grep -qF -- "$STUB_MARK" "$STUB_SRC" || die d_stub_mark "$STUB_SRC" "$STUB_MARK"
 
     tmp="$(mktemp)" || die d_tmp
-    tr -d '\r' < "$STUB_SRC" > "$tmp"   # на случай CRLF (иначе «bad interpreter»)
+    tr -d '\r' < "$STUB_SRC" > "$tmp"   # in case of CRLF (otherwise "bad interpreter") / на випадок CRLF (інакше «bad interpreter»)
 
     if [ "$st" = stub ] && [ -x "$RELAY_BIN" ] && cmp -s "$tmp" "$RELAY_BIN"; then
         rm -f -- "$tmp"
@@ -604,8 +719,9 @@ manage_relay_stub() {
     note "usbrelay stub installed: $RELAY_BIN (APP_ENV=DEVELOPMENT)"
 }
 
-#################################### Разбор env-файлов ####################################
-# Строка вида:  NAME = 'value'  # комментарий   →  P_NAME, P_VAL, P_TAIL (хвост с комментарием)
+#################################### Parsing env files / Розбір env-файлів ####################################
+# Line of the form:  NAME = 'value'  # comment   ->  P_NAME, P_VAL, P_TAIL (tail with the comment)
+# Рядок вигляду:  NAME = 'value'  # коментар   →  P_NAME, P_VAL, P_TAIL (хвіст з коментарем)
 P_NAME="" P_VAL="" P_TAIL=""
 parse_assign() {
     local line="${1%$'\r'}" rest q="'"
@@ -631,7 +747,8 @@ parse_assign() {
     return 0
 }
 
-# env.txt: имена до разделителя — обязательные; значения запоминаем все
+# env.txt: names before the separator are required; all values are remembered
+# env.txt: імена до роздільника — обовʼязкові; значення запамʼятовуємо всі
 load_env_txt() {
     local line in_req=true
     while IFS= read -r line || [ -n "$line" ]; do
@@ -650,32 +767,33 @@ load_envf() {
     done < "$ENV_FILE"
 }
 
-#################################### Необязательные переменные и значения по умолчанию ####################################
-# Строки на «#» — комментарии для .env, остальные — имена переменных (порядок = порядок в .env)
+#################################### Optional variables and defaults / Необовʼязкові змінні та значення за замовчуванням ####################################
+# Lines starting with "#" are comments for .env, the others are variable names (order = order in .env)
+# Рядки на «#» — коментарі для .env, решта — імена змінних (порядок = порядок у .env)
 OPT_SPEC=(
-    "# Язык сообщений run.sh (ru, uk, en). Пусто — язык системы"
+    $'# Language of run.sh messages (ru, uk, de, en). Empty = system language\n# Мова повідомлень run.sh (ru, uk, de, en). Порожньо — мова системи'
     LANGUAGE
-    "# Сайт погоды (OPENWEATHERMAP, TOMORROW, OPEN_METEO или MET_NO)"
+    $'# Weather site (OPENWEATHERMAP, TOMORROW, OPEN_METEO or MET_NO)\n# Сайт погоди (OPENWEATHERMAP, TOMORROW, OPEN_METEO або MET_NO)'
     SITE_WEATHER
-    "# Координаты города для сайта погоды:"
+    $'# City coordinates for the weather site:\n# Координати міста для сайту погоди:'
     LOCATION_LAT LOCATION_LON
-    "# База данных (имя = версия + climate_data.sqlite3, считается из VERSION)"
+    $'# Database (name = version + climate_data.sqlite3, computed from VERSION)\n# База даних (імʼя = версія + climate_data.sqlite3, обчислюється з VERSION)'
     DB_DIR DB_NAME
-    "# Виртуальное окружение"
+    $'# Virtual environment\n# Віртуальне середовище'
     VENV_DIR VENV_NAME
-    "# Логи папка, файлы."
+    $'# Logs: folder, files.\n# Журнали: папка, файли.'
     LOG_DIR WORK_LOG API_LOG
-    "# Папка сохранения backup базы данных"
+    $'# Folder for database backups\n# Папка збереження backup бази даних'
     BACKUP
-    "# Параметры запуска веб-сервера"
+    $'# Web server launch parameters\n# Параметри запуску веб-сервера'
     SERVER_HOST SERVER_PORT
-    "# Версия Python, которую нужно установить"
+    $'# Python version to install\n# Версія Python, яку потрібно встановити'
     PYTHON_VERSION
-    "# Режим приложения: DEVELOPMENT — разработка (заглушка usbrelay), иначе (STAGING и т.д.) — реальное реле"
+    $'# Application mode: DEVELOPMENT - development (usbrelay stub), otherwise (STAGING etc.) - real relay\n# Режим застосунку: DEVELOPMENT — розробка (заглушка usbrelay), інакше (STAGING тощо) — справжнє реле'
     APP_ENV
-    "# Местоположение проекта, для теста файла env"
+    $'# Project location, for checking the env file\n# Розташування проєкту, для перевірки файлу env'
     PROJECT_DIR
-    "# USB Relay. Подключаемое реле."
+    $'# USB Relay. Connected relay.\n# USB Relay. Підключене реле.'
     RELAY_ID RELAY_INVERTED RELAY_TIMEOUT RELAY_MAX_RETRIES
 )
 OPT_NAMES=()
@@ -687,7 +805,8 @@ for s in "${OPT_SPEC[@]}"; do
 done
 PATH_VARS=(DB_DIR VENV_DIR LOG_DIR WORK_LOG API_LOG BACKUP)
 
-# Результат в REPLY (без подпроцессов)
+# Result in REPLY (no subprocesses)
+# Результат у REPLY (без підпроцесів)
 get_default() {
     case "$1" in
         LANGUAGE)          locale_lang ;;
@@ -715,8 +834,10 @@ get_default() {
     esac
 }
 
-# Запись .env: обязательная часть — из env.txt как есть, необязательная — из таблицы выше.
-# Значения берутся из итоговых FINAL.
+# Writing .env: the required part comes from env.txt as is, the optional part from the table above.
+# Запис .env: обовʼязкова частина — з env.txt як є, необовʼязкова — з таблиці вище.
+# Values are taken from the final FINAL.
+# Значення беруться з підсумкових FINAL.
 write_env_file() {
     local tmp="$ENV_FILE.tmp" line v s
     (
@@ -743,7 +864,8 @@ write_env_file() {
     mv -f -- "$tmp" "$ENV_FILE"
 }
 
-# Проверка записанного .env: все переменные на месте и значения совпадают с итоговыми
+# Check of the written .env: all variables are present and values match the final ones
+# Перевірка записаного .env: усі змінні на місці, а значення збігаються з підсумковими
 verify_env_file() {
     local line n ok=true
     local -A seen=()
@@ -757,8 +879,10 @@ verify_env_file() {
     [ "$ok" = true ]
 }
 
-# Очистка env.txt: в обязательной части (VERSION) всё как есть, в необязательной значения обнуляются,
-# имена и комментарии остаются. Файл переписывается, только если в нём были значения.
+# Clearing env.txt: the required part (VERSION) stays as is, in the optional part values are zeroed,
+# Очищення env.txt: в обовʼязковій частині (VERSION) усе як є, в необовʼязковій значення обнуляються,
+# names and comments stay. The file is rewritten only if it contained values.
+# імена та коментарі залишаються. Файл переписується, лише якщо в ньому були значення.
 clear_env_txt() {
     local tmp="$ENV_TXT.tmp" line in_req=true changed=false
     {
@@ -788,7 +912,8 @@ clear_env_txt() {
     return 0
 }
 
-# Точечная замена APP_ENV в существующем .env (остальное содержимое не меняется, права сохраняются)
+# Targeted APP_ENV replacement in an existing .env (the rest of the content is unchanged, permissions are kept)
+# Точкова заміна APP_ENV у наявному .env (решта вмісту не змінюється, права зберігаються)
 set_app_env_in_file() {
     local new="$1" tmp="$ENV_FILE.tmp" found line
     (
@@ -810,7 +935,7 @@ set_app_env_in_file() {
     mv -f -- "$tmp" "$ENV_FILE"
 }
 
-#################################### Параметр -new: общий сброс ####################################
+#################################### Option -new: full reset / Параметр -new: загальне скидання ####################################
 reset_add() {
     if [ -e "$2" ] || [ -L "$2" ]; then
         NEW_CAT+=("$1")
@@ -826,7 +951,8 @@ do_reset() {
     if ! has_terminal; then fail need_tty; fi
     if app_running; then fail app_running; fi
 
-    # Пути берём из .env максимально терпимо: при испорченных настройках сброс тоже должен работать.
+    # Paths are taken from .env as tolerantly as possible: with broken settings the reset must work too.
+    # Шляхи беремо з .env максимально терпимо: при зіпсованих налаштуваннях скидання теж має працювати.
     ver="${ENVF_VAL[VERSION]:-${TXT_VAL[VERSION]:-}}"
     prefix=""
     if [[ $ver =~ $RE_VER ]]; then prefix="${ver//./_}_"; fi
@@ -897,7 +1023,8 @@ do_reset() {
         tty_out "$REPLY"
     fi
 
-    # Дальше старт как с нуля: окружение и старый .env не используются
+    # From here the start is as from scratch: the environment and the old .env are not used
+    # Далі старт як з нуля: оточення і старий .env не використовуються
     for n in "${REQ_NAMES[@]}" "${OPT_NAMES[@]}"; do unset "$n" || true; done
     IGNORE_ENV=true
     FORCE_FIRST=true
@@ -905,7 +1032,7 @@ do_reset() {
     HAVE_ENVF=false
 }
 
-#################################### Определение первого старта ####################################
+#################################### Detecting the first start / Визначення першого старту ####################################
 detect_first_start() {
     local n
     FIRST_START=false
@@ -921,7 +1048,7 @@ detect_first_start() {
     return 0
 }
 
-#################################### Итоговая конфигурация ####################################
+#################################### Final configuration / Підсумкова конфігурація ####################################
 resolve_config() {
     local n cand site
     FINAL=()
@@ -930,7 +1057,8 @@ resolve_config() {
     APP_ENV_DEFAULTED=false
     APP_ENV_DOWNGRADED=false
 
-    # 1. Обязательные: окружение → .env → env.txt
+    # 1. Required: environment -> .env -> env.txt
+    # 1. Обовʼязкові: оточення → .env → env.txt
     for n in "${REQ_NAMES[@]}"; do
         cand=""
         if [ "$IGNORE_ENV" != true ] && [ -n "${!n:-}" ]; then
@@ -943,7 +1071,8 @@ resolve_config() {
         FINAL["$n"]="$cand"
     done
 
-    # 2. VERSION → префикс имени БД (3.0.0 → 3_0_0_)
+    # 2. VERSION -> database name prefix (3.0.0 -> 3_0_0_)
+    # 2. VERSION → префікс імені БД (3.0.0 → 3_0_0_)
     VERSION="${FINAL[VERSION]}"
     [[ $VERSION =~ $RE_VER ]] || die bad_version "$VERSION"
     VERSION_PREFIX="${VERSION//./_}_"
@@ -956,7 +1085,8 @@ resolve_config() {
         fi
     done
 
-    # 3. Необязательные: окружение → .env → env.txt → по умолчанию
+    # 3. Optional: environment -> .env -> env.txt -> default
+    # 3. Необовʼязкові: оточення → .env → env.txt → за замовчуванням
     for n in "${OPT_NAMES[@]}"; do
         cand=""
         if [ "$IGNORE_ENV" != true ] && [ -n "${!n:-}" ]; then
@@ -974,12 +1104,14 @@ resolve_config() {
     done
     if [ "${#defaulted[@]}" -gt 0 ]; then note "Defaults used: ${defaulted[*]}"; fi
 
-    # 3a. Язык: ru, uk или en
+    # 3a. Language: ru, uk or en
+    # 3a. Мова: ru, uk або en
     normalize_lang "${FINAL[LANGUAGE]}"
     FINAL[LANGUAGE]="$REPLY"
     set_language "$REPLY"
 
-    # 4. PROJECT_DIR: .env/окружение от другого проекта → сбрасываем только пути
+    # 4. PROJECT_DIR: .env/environment from another project -> reset only the paths
+    # 4. PROJECT_DIR: .env/оточення від іншого проєкту → скидаємо лише шляхи
     if [ "${FINAL[PROJECT_DIR]}" != "$DIR_PATH" ]; then
         note "PROJECT_DIR='${FINAL[PROJECT_DIR]}' does not match the project folder '$DIR_PATH'"
         if ask_confirm q_project_dir "${FINAL[PROJECT_DIR]}" "$DIR_PATH" "${PATH_VARS[*]}"; then
@@ -996,7 +1128,8 @@ resolve_config() {
         FINAL[PROJECT_DIR]="$DIR_PATH"
     fi
 
-    # 5. DB_NAME = префикс VERSION + базовая часть имени (старый префикс версии отрезается)
+    # 5. DB_NAME = VERSION prefix + base part of the name (the old version prefix is cut off)
+    # 5. DB_NAME = префікс VERSION + базова частина імені (старий префікс версії відрізається)
     local db_base="${FINAL[DB_NAME]}" re_pref='^[0-9]+(_[0-9]+)+_'
     if [[ $db_base =~ $re_pref ]]; then db_base="${db_base#"${BASH_REMATCH[0]}"}"; fi
     if [ -z "$db_base" ] || [[ $db_base == */* ]]; then db_base="climate_data.sqlite3"; fi
@@ -1006,7 +1139,8 @@ resolve_config() {
         FIXED=true
     fi
 
-    # 6. PYTHON_VERSION подставляется в команды — проверяем формат
+    # 6. PYTHON_VERSION is substituted into commands - check the format
+    # 6. PYTHON_VERSION підставляється в команди — перевіряємо формат
     local re_py='^3\.[0-9]+$'
     if ! [[ ${FINAL[PYTHON_VERSION]} =~ $re_py ]]; then
         note "PYTHON_VERSION='${FINAL[PYTHON_VERSION]}' is invalid, default used: 3.12"
@@ -1014,7 +1148,8 @@ resolve_config() {
         FIXED=true
     fi
 
-    # 7. Сайт погоды. Ключи ему больше не нужны здесь (OPEN_METEO и MET_NO работают без ключа).
+    # 7. Weather site. Keys are no longer needed here (OPEN_METEO and MET_NO work without a key).
+    # 7. Сайт погоди. Ключі тут більше не потрібні (OPEN_METEO і MET_NO працюють без ключа).
     site="${FINAL[SITE_WEATHER]^^}"
     case "$site" in
         OPENWEATHERMAP|TOMORROW|OPEN_METEO|MET_NO)
@@ -1031,8 +1166,10 @@ resolve_config() {
             ;;
     esac
 
-    # 8. APP_ENV: регистр; DEVELOPMENT при реальном usbrelay → STAGING
-    #    (в режиме AUTO ничего не меняем: заглушка там не ставится, а наша заглушка удаляется)
+    # 8. APP_ENV: case; DEVELOPMENT with a real usbrelay -> STAGING
+    # 8. APP_ENV: регістр; DEVELOPMENT при справжньому usbrelay → STAGING
+    #    (in AUTO mode we change nothing: the stub is not installed there, and our stub is removed)
+    #    (у режимі AUTO нічого не змінюємо: заглушка там не ставиться, а наша заглушка видаляється)
     FINAL[APP_ENV]="${FINAL[APP_ENV]^^}"
     for n in "${defaulted[@]}"; do
         if [ "$n" = "APP_ENV" ]; then APP_ENV_DEFAULTED=true; fi
@@ -1052,7 +1189,8 @@ resolve_config() {
         fi
     fi
 
-    # 9. Экспорт (LANGUAGE не экспортируем: это переменная gettext, приложение читает её из .env)
+    # 9. Export (LANGUAGE is not exported: it is a gettext variable, the application reads it from .env)
+    # 9. Експорт (LANGUAGE не експортуємо: це змінна gettext, застосунок читає її з .env)
     for n in "${OPT_NAMES[@]}"; do
         if [ "$n" != "LANGUAGE" ]; then export "$n=${FINAL[$n]}"; fi
     done
@@ -1061,7 +1199,7 @@ resolve_config() {
     export RUN_LOG
 }
 
-#################################### Согласие на первый старт ####################################
+#################################### Consent to the first start / Згода на перший старт ####################################
 confirm_first_start() {
     msg first_title;  tty_out "$REPLY"
     msg first_python "${FINAL[PYTHON_VERSION]}";               tty_out "  - $REPLY"
@@ -1084,7 +1222,8 @@ confirm_first_start() {
     exit 1
 }
 
-# .env после согласия: создать или обновить, проверить и очистить env.txt
+# .env after consent: create or update, verify and clear env.txt
+# .env після згоди: створити або оновити, перевірити та очистити env.txt
 finish_env_write() {
     HAVE_ENVF=true
     if verify_env_file; then
@@ -1122,8 +1261,9 @@ handle_env_file() {
     return 0
 }
 
-######################################## Старт ########################################
-# Язык до чтения файлов: окружение → система
+######################################## Start / Старт ########################################
+# Language before reading the files: environment -> system
+# Мова до читання файлів: оточення → система
 early_language
 
 for arg in "$@"; do
@@ -1185,7 +1325,8 @@ fi
 
 handle_env_file
 
-# APP_ENV DEVELOPMENT → STAGING: точечно, без вопросов (остальной .env не трогаем)
+# APP_ENV DEVELOPMENT -> STAGING: targeted, without questions (the rest of .env is not touched)
+# APP_ENV DEVELOPMENT → STAGING: точково, без питань (решта .env не чіпається)
 if [ "$APP_ENV_DOWNGRADED" = true ] && [ -f "$ENV_FILE" ] && [ "$AUTO" != true ]; then
     if set_app_env_in_file "STAGING"; then
         note "APP_ENV replaced with STAGING in $ENV_FILE"
@@ -1194,7 +1335,7 @@ if [ "$APP_ENV_DOWNGRADED" = true ] && [ -f "$ENV_FILE" ] && [ "$AUTO" != true ]
     fi
 fi
 
-################################ Журнал и вывод ################################
+################################ Journal and output / Журнал і вивід ################################
 open_log || die d_log "${RUN_LOG:-}"
 exec 1>> "$RUN_LOG" 2>&1
 
@@ -1208,17 +1349,17 @@ VENV_NAME="${FINAL[VENV_NAME]}"
 VENV_PATH="$VENV_DIR/$VENV_NAME"
 PY="python${FINAL[PYTHON_VERSION]}"
 
-############################ Папки и файлы логов/БД ############################
+############################ Folders and files of logs/DB / Папки та файли журналів/БД ############################
 check_or_create_dir "$LOG_DIR"  || die d_dir "$LOG_DIR"
 check_or_create_file "$WORK_LOG" "run/log.txt" || die d_file "$WORK_LOG"
 check_or_create_file "$API_LOG"  "run/log.txt" || die d_file "$API_LOG"
 check_or_create_dir "$DB_DIR"   || die d_dir "$DB_DIR"
 check_or_create_dir "$BACKUP"   || die d_dir "$BACKUP"
 
-############################ Реле usbrelay ############################
+############################ usbrelay relay / Реле usbrelay ############################
 manage_relay_stub
 
-########################### Проверка Python ###########################
+########################### Python check / Перевірка Python ###########################
 if command -v "$PY" &>/dev/null; then
     echo "OK: $PY is already installed."
 else
@@ -1234,11 +1375,11 @@ else
     run_sudo apt-get install -y "$PY" "${PY}-venv" "${PY}-dev"
 fi
 
-############################ Проверка пакетов ############################
+############################ Package check / Перевірка пакетів ############################
 install_package "python3-pip" "pip3 --version" || die d_pip
 install_package "${PY}-venv ${PY}-dev" "$PY -c 'import ensurepip, venv'" || die d_venv_mod "$PY"
 
-########################### Виртуальное окружение ###########################
+########################### Virtual environment / Віртуальне середовище ###########################
 check_or_create_dir "$VENV_DIR" || die d_dir "$VENV_DIR"
 if [ ! -f "$VENV_PATH/bin/activate" ]; then
     echo "Virtual environment $VENV_NAME does not exist."
@@ -1257,7 +1398,7 @@ else
     echo "Virtual environment $VENV_NAME already exists in $VENV_DIR"
 fi
 
-############################### Запуск приложения ###############################
+############################### Starting the application / Запуск застосунку ###############################
 if [ -f "$VENV_PATH/bin/activate" ]; then
     # shellcheck disable=SC1091
     source "$VENV_PATH/bin/activate"
@@ -1271,7 +1412,8 @@ note "RUN migrator.py"
 echo "################################----------- migrator.py #############################"
 "$PY" run/migrator.py
 
-# Параметр -calc: резервная копия БД, расчёт и выход без запуска main.py
+# Option -calc: database backup, calculation and exit without starting main.py
+# Параметр -calc: резервна копія БД, розрахунок і вихід без запуску main.py
 if [ "$MODE_CALC" = true ]; then
     note "Database backup before calculations"
     "$PY" -c "import sys; sys.path.insert(0, 'run'); import run_program as r; sys.exit(0 if r.create_backup(r.database_file, r.backup_dir) else 1)"
@@ -1287,7 +1429,8 @@ if [ "$MODE_CALC" = true ]; then
 fi
 
 note "RUN main.py"
-# Восстановление стандартных потоков (systemd / консоль)
+# Restoring standard streams (systemd / console)
+# Відновлення стандартних потоків (systemd / консоль)
 trap - ERR
 exec 1>&3 2>&4 3>&- 4>&- 5<&-
 
