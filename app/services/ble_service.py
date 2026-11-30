@@ -148,7 +148,11 @@ async def fetch_all_ble_sensors(
 
         if not mac:
             work_log.warning(
-                f"[{sensor_name} (#{sensor_id})] Physical sensor has no MAC address configured."
+                f"[{sensor_name} (#{sensor_id})] Physical sensor has no MAC address configured.",
+                extra={
+                    "i18n_key": "log.ble_no_mac",
+                    "i18n_params": {"name": sensor_name, "id": sensor_id},
+                },
             )
             continue
 
@@ -180,7 +184,11 @@ async def fetch_all_ble_sensors(
             )
         else:
             work_log.error(
-                f"[{sensor_name} (#{sensor_id})] Failed to read BLE data after {retries} attempts."
+                f"[{sensor_name} (#{sensor_id})] Failed to read BLE data after {retries} attempts.",
+                extra={
+                    "i18n_key": "log.ble_read_failed",
+                    "i18n_params": {"name": sensor_name, "id": sensor_id, "retries": retries},
+                },
             )
 
         await asyncio.sleep(1)
@@ -188,7 +196,10 @@ async def fetch_all_ble_sensors(
     if successful_labels:
         work_log.info(f"BLE sensors polled [{', '.join(successful_labels)}].")
     elif sensors:
-        work_log.error("Failed to receive data from any physical BLE sensor.")
+        work_log.error(
+            "Failed to receive data from any physical BLE sensor.",
+            extra={"i18n_key": "log.ble_all_failed"},
+        )
     else:
         work_log.info("No active physical BLE sensors configured in name_sensor.")
 

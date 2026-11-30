@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from app.core.db_settings import get_settings_db
 from app.core.db_start_config import init_db_start_data
+from app.core.languages import t
 from app.db import crud
 from app.db.connection import get_db_connection
 from app.dependencies import get_template_path, get_templates
@@ -47,15 +48,16 @@ def _sensor_columns_for_id(sensor_id: int) -> Dict[str, str]:
 
 
 def ensure_street_sensor_sync() -> None:
-    """Insert default outdoor sensor (id=1, Street, virtual, monitor) if name_sensor is empty."""
+    """Insert default outdoor sensor (id=1, virtual, monitor) if name_sensor is empty."""
     rows = crud.get_sync("name_sensor", order_col="id", order_asc=True, limit=1)
     if rows:
         return
 
     now_str = _now_str()
+    street_name = t("sensors.street_name")
     street_row = {
         "id": 1,
-        "name": "Street",
+        "name": street_name,
         "mac": None,
         "room": None,
         "height": 0.0,
@@ -67,7 +69,7 @@ def ensure_street_sensor_sync() -> None:
         "updated_at": now_str,
     }
     crud.upsert_sync("name_sensor", [street_row], pk_col="id")
-    api_log.info("Inserted default Street sensor (id=1) into empty name_sensor table.")
+    api_log.info(f"Inserted default street sensor (id=1, name='{street_name}') into empty name_sensor table.")
 
 
 async def has_configured_sensors() -> bool:
@@ -187,7 +189,7 @@ async def save_sensors(
         records_to_save.append(
             SensorRecord(
                 id=1,
-                name="Street",
+                name=t("sensors.street_name"),
                 mac=street_mac,
                 room=None,
                 height=float(street_existing.get("height", 0.0) or 0.0),
@@ -266,7 +268,7 @@ async def save_sensors(
 
         indoor_count = sum(1 for r in records_to_save if r.id >= 2 and r.enabled)
         if indoor_count < 1:
-            raise ValueError("At least one active indoor sensor (id >= 2) is required.")
+            raise ValueError(t("sensors.err_min_one"))
 
     except (ValidationError, ValueError) as exc:
         api_log.warning(f"POST /api/sensors/save validation error: {exc}")

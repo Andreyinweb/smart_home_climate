@@ -6,6 +6,8 @@ from typing import Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.core.languages import t
+
 _MAC_RE = re.compile(r"^([0-9A-F]{2}:){5}[0-9A-F]{2}$")
 
 
@@ -48,7 +50,7 @@ class SensorRecord(BaseModel):
     def clean_name(cls, value: object) -> str:
         text = str(value or "").strip()
         if not text:
-            raise ValueError("Sensor name cannot be empty.")
+            raise ValueError(t("sensors.err_empty_name"))
         return text
 
     @field_validator("room", mode="before")
@@ -68,7 +70,7 @@ class SensorRecord(BaseModel):
         if not text:
             return None
         if not _MAC_RE.fullmatch(text):
-            raise ValueError(f"Invalid Bluetooth MAC address format: {value!r}")
+            raise ValueError(t("sensors.err_invalid_mac", mac=repr(value)))
         return text
 
     @model_validator(mode="after")
@@ -76,14 +78,14 @@ class SensorRecord(BaseModel):
         if not self.is_real:
             self.mac = None
         elif self.mac is None:
-            raise ValueError(f"MAC address is required for physical sensor '{self.name}'.")
+            raise ValueError(t("sensors.err_mac_required", name=self.name))
 
         # Sensor #1 (Street) and sensor #2 (default heating/programmer) cannot be disabled.
         if self.id in (1, 2):
             self.enabled = True
 
         if self.id == 1:
-            self.name = "Street"
+            self.name = t("sensors.street_name")
             self.role = SensorRole.MONITOR
 
         return self

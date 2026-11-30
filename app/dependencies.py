@@ -5,6 +5,12 @@ from typing import Optional
 from fastapi import Depends, Request
 from fastapi.templating import Jinja2Templates
 
+from app.core.languages import (
+    get_current_language,
+    get_language_label,
+    get_language_options,
+    t,
+)
 from app.services.heating_service import HeatingController
 from app.services.programmer_service import Programmer
 from app.services.logs_service import get_current_cycle_logs
@@ -14,16 +20,20 @@ from app.services.relay_service import RelayController
 _templates = Jinja2Templates(directory="templates")
 _templates.env.globals["get_cycle_logs"] = get_current_cycle_logs
 _templates.env.globals["get_header_info"] = get_header_info
+_templates.env.globals["t"] = t
+_templates.env.globals["get_current_language"] = get_current_language
+_templates.env.globals["get_language_label"] = get_language_label
+_templates.env.globals["get_language_options"] = get_language_options
 _relay_controller: Optional[RelayController] = None
 
 
 def get_templates() -> Jinja2Templates:
-    """Возвращает настроенный объект Jinja2Templates."""
+    """Return the configured Jinja2Templates instance."""
     return _templates
 
 
 def get_template_path(template_name: str, request: Request) -> str:
-    """Определяет путь к шаблону с учетом User-Agent и наличия файла в web."""
+    """Select 'web/' or 'legacy/' template path based on User-Agent and file availability."""
     user_agent = request.headers.get("user-agent", "").lower()
     legacy_keywords = [
         "smart-tv",
@@ -46,7 +56,7 @@ def get_template_path(template_name: str, request: Request) -> str:
 
 
 def get_relay_controller() -> RelayController:
-    """Провайдер синглтона контроллера USB-реле."""
+    """Singleton provider for the USB relay controller."""
     global _relay_controller
     if _relay_controller is None:
         _relay_controller = RelayController()
@@ -56,12 +66,12 @@ def get_relay_controller() -> RelayController:
 def get_heating_controller(
     relay: RelayController = Depends(get_relay_controller),
 ) -> HeatingController:
-    """Провайдер сервиса управления отоплением."""
+    """Provider for the heating controller service."""
     return HeatingController(relay=relay)
 
 
 def get_programmer(
     heating_controller: HeatingController = Depends(get_heating_controller),
 ) -> Programmer:
-    """Провайдер сервиса программатора."""
+    """Provider for the temperature programmer service."""
     return Programmer(heating_controller=heating_controller)

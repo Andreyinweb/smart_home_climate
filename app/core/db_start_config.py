@@ -5,6 +5,8 @@ import logging
 from typing import Any, Dict, List, Optional, Set
 
 from app.core.config import settings
+from app.core.db_settings import sync_street_sensor_name
+from app.core.languages import set_current_language
 from app.db import crud
 
 work_log = logging.getLogger("climat_app.db_start_config")
@@ -76,6 +78,8 @@ async def init_settings_table(log_to_api: bool = False) -> None:
         data = dict(rows[0])
         missing = [k for k in default_data if data.get(k) is None]
         if not missing:
+            set_current_language(data.get("language"))
+            await sync_street_sensor_name(data.get("language") or "", log_to_api=log_to_api)
             work_log.info(
                 "[DB Init] Table 'settings_table' already has all settings populated (id=1)."
             )
@@ -91,6 +95,8 @@ async def init_settings_table(log_to_api: bool = False) -> None:
         await crud.upsert("settings_table", [data], pk_col="id", log_to_api=log_to_api)
         > 0
     ):
+        set_current_language(data.get("language"))
+        await sync_street_sensor_name(data.get("language") or "", log_to_api=log_to_api)
         work_log.info(f"[DB Init] {action_ok} of 'settings_table' completed.")
     else:
         work_log.error(f"[DB Init] Error while {action_err} 'settings_table'.")

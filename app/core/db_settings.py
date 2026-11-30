@@ -17,6 +17,7 @@ import logging
 from datetime import datetime
 from typing import Optional
 
+from app.core.languages import set_current_language, t
 from app.db import crud
 from app.schemas.settings_schema import SystemSettings, SystemSettingsUpdate
 
@@ -48,7 +49,9 @@ async def _read_settings(
             f"Settings record id={settings_id} not found in 'settings_table'."
         )
         return None
-    return SystemSettings.model_validate(rows[0])
+    validated = SystemSettings.model_validate(rows[0])
+    set_current_language(validated.language)
+    return validated
 
 
 async def get_settings_db(log_to_api: bool = False) -> Optional[SystemSettings]:
@@ -103,5 +106,29 @@ async def update_settings(
     await crud.upsert(
         "settings_table", [updated.model_dump()], pk_col="id", log_to_api=log_to_api
     )
+    set_current_language(updated.language)
+    if "language" in changes:
+        await sync_street_sensor_name(updated.language, log_to_api=log_to_api)
     logger.debug(f"Settings id={settings_id} updated: {sorted(changes)}.")
     return updated
+
+
+async def sync_street_sensor_name(lang: str, log_to_api: bool = False) -> None:
+    """Update outdoor sensor (#1) name in name_sensor to match the specified language."""
+    try:
+        rows = await crud.get("name_sensor", pk=1, pk_col="id", log_to_api=log_to_api)
+        if not rows:
+            return
+        target_name = t("sensors.street_name", lang=lang)
+        row = dict(rows[0])
+        if row.get("name") != target_name:
+            row["name"] = target_name
+            row["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            await crud.upsert("name_sensor", [row], pk_col="id", log_to_api=log_to_api)
+            _logger(log_to_api).info(
+                f"Renamed outdoor sensor (#1) to '{target_name}' for language '{lang}'."
+            )
+    except Exception as exc:
+        _logger(log_to_api).debug(
+            f"Skipped outdoor sensor (#1) rename for language '{lang}': {exc}"
+        )

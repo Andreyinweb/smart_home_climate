@@ -1,11 +1,11 @@
 <!-- templates/legacy/base_setup.html -->
 <!DOCTYPE html>
-<html lang="ru">
+<html lang="{{ get_current_language() }}">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{% block title %}Настройка датчиков{% endblock %}</title>
-    <link rel="stylesheet" href="/static/css/legacy.css?v=5">
+    <title>{% block title %}{{ t('sensors.setup_title') }}{% endblock %}</title>
+    <link rel="stylesheet" href="/static/css/legacy.css?v=7">
 </head>
 <body>
     <main class="content-container">

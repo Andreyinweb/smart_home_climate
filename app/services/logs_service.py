@@ -4,6 +4,7 @@ import logging
 from typing import Any, Dict, List, Optional
 
 from app.core.config import AppEnv, Settings, settings
+from app.core.languages import t
 
 _CURRENT_CYCLE_ID: Optional[int] = None
 _CYCLE_LOGS: List[Dict[str, Any]] = []
@@ -25,6 +26,8 @@ class CycleLogHandler(logging.Handler):
                 "levelname": record.levelname,
                 "name": record.name,
                 "message": record.getMessage(),
+                "i18n_key": getattr(record, "i18n_key", None),
+                "i18n_params": getattr(record, "i18n_params", None),
             }
             _CYCLE_LOGS.append(log_entry)
 
@@ -41,16 +44,20 @@ def set_current_cycle_id(cycle_id: int) -> None:
 
 
 def get_current_cycle_logs() -> Dict[str, Any]:
-    """Return header status ('normal'/'warning'/'error') and current cycle warning/error messages."""
+    """Return header status ('normal'/'warning'/'error') and localized cycle alerts."""
     if not _CYCLE_LOGS:
         return {"status": "normal", "messages": [], "cycle_id": _CURRENT_CYCLE_ID}
 
     has_error = any(log["levelname"] in ("ERROR", "CRITICAL") for log in _CYCLE_LOGS)
     status = "error" if has_error else "warning"
 
-    messages = [
-        f"{log['levelname']}:{log['name']}:{log['message']}" for log in _CYCLE_LOGS
-    ]
+    messages: List[str] = []
+    for log in _CYCLE_LOGS:
+        key = log.get("i18n_key")
+        params = log.get("i18n_params") or {}
+        text = t(key, **params) if key else log["message"]
+        messages.append(f"{log['levelname']}:{log['name']}:{text}")
+
     return {
         "status": status,
         "messages": messages,

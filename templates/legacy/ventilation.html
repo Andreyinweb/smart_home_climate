@@ -1,7 +1,7 @@
 <!-- templates/legacy/ventilation.html -->
 {% extends "legacy/base.html" %}
 
-{% block title %}Проветривание — Мониторинг климата{% endblock %}
+{% block title %}{{ t('vent.title_legacy') }}{% endblock %}
 
 {% block content %}
 <div class="dashboard_router-grid">
@@ -10,19 +10,19 @@
     <div class="card">
         <div class="card-header">
             <div>
-                <h2 class="card-title">💨 Управление проветриванием</h2>
+                <h2 class="card-title">💨 {{ t('vent.controls') }}</h2>
             </div>
         </div>
 
         <div class="vent-actions">
             <form action="/api/ventilation/start" method="post">
                 <button type="submit" class="btn {{ btn_start_class if btn_start_class else 'btn-start' }}" {{ btn_start_disabled if btn_start_disabled else '' }}>
-                    ▶ Запустить проветривание
+                    ▶ {{ t('vent.start_full') }}
                 </button>
             </form>
             <form action="/api/ventilation/stop" method="post">
                 <button type="submit" class="btn {{ btn_stop_class if btn_stop_class else 'btn-disabled' }}" {{ btn_stop_disabled if btn_stop_disabled else '' }}>
-                    ⏹ Остановить проветривание
+                    ⏹ {{ t('vent.stop_full') }}
                 </button>
             </form>
         </div>
@@ -43,10 +43,10 @@
         <table class="table-compact">
             <thead>
                 <tr>
-                    <th>Параметр</th>
-                    <th>Пуск <span class="val-bold text-blue">{{ vent_start_time if vent_start_time else '—' }}</span></th>
-                    <th>{% if vent_active or not latest_vent_exists %}Текущие{% else %}Финиш{% endif %} <span class="val-bold text-blue">{{ vent_now_time if vent_now_time else '—' }}</span></th>
-                    <th>Дельта <span class="val-bold text-blue">{{ vent_difference_time if vent_difference_time else '—' }}</span></th>
+                    <th>{{ t('vent.param') }}</th>
+                    <th>{{ t('vent.col_start') }} <span class="val-bold text-blue">{{ vent_start_time if vent_start_time else '—' }}</span></th>
+                    <th>{% if vent_active or not latest_vent_exists %}{{ t('vent.col_now') }}{% else %}{{ t('vent.col_finish') }}{% endif %} <span class="val-bold text-blue">{{ vent_now_time if vent_now_time else '—' }}</span></th>
+                    <th>{{ t('vent.col_delta') }} <span class="val-bold text-blue">{{ vent_difference_time if vent_difference_time else '—' }}</span></th>
                 </tr>
             </thead>
             <tbody>
@@ -68,9 +68,9 @@
     <div class="card">
         <div class="card-header">
             <div>
-                <h2 class="card-title">📊 Начальные показатели</h2>
+                <h2 class="card-title">📊 {{ t('vent.initial') }}</h2>
                 <div class="text-gray card-submeta">
-                    Время: <span class="text-blue val-bold">{{ vent_start_time if vent_start_time else '—' }}</span>
+                    {{ t('vent.time') }} <span class="text-blue val-bold">{{ vent_start_time if vent_start_time else '—' }}</span>
                 </div>
             </div>
         </div>
@@ -78,11 +78,11 @@
         <table class="table-compact">
             <thead>
                 <tr>
-                    <th>Датчик</th>
-                    <th>Т (°C)</th>
-                    <th>ОВ (%)</th>
-                    <th>АВ (г/м³)</th>
-                    <th>ТР (°C)</th>
+                    <th>{{ t('dash.sensor_col') }}</th>
+                    <th>{{ t('dash.temp_col') }}</th>
+                    <th>{{ t('dash.rh_col') }}</th>
+                    <th>{{ t('dash.ah_col') }}</th>
+                    <th>{{ t('dash.dp_col') }}</th>
                 </tr>
             </thead>
             <tbody>
@@ -91,7 +91,7 @@
                     <td class="val-bold">
                         {{ s.name }}
                         {% if s.sensor_or_calc is not none %}
-                        <span class="text-blue sensor-src-tag">({{ 'Датчик' if s.sensor_or_calc else 'Расчёт' }})</span>
+                        <span class="text-blue sensor-src-tag">({{ t('common.sensor_cap') if s.sensor_or_calc else t('common.calc_cap') }})</span>
                         {% endif %}
                     </td>
                     <td>{{ "%.1f"|format(s.temp) if s.temp is not none else '—' }}</td>
@@ -105,7 +105,7 @@
 
         <div class="status-bar">
             <div>
-                <strong>Проветривание:</strong> {{ "%.2f"|format(before_humidity_difference) if before_humidity_difference is defined and before_humidity_difference is not none else '0.00' }} г/м³
+                <strong>{{ t('dash.vent_label') }}</strong> {{ "%.2f"|format(before_humidity_difference) if before_humidity_difference is defined and before_humidity_difference is not none else '0.00' }} {{ t('unit.gm3') }}
             </div>
         </div>
     </div>

@@ -1,18 +1,18 @@
 {# templates/web/sensors.html #}
 {% extends base_template %}
 
-{% block title %}Датчики{% endblock %}
+{% block title %}{{ t('sensors.title') }}{% endblock %}
 
 {% block content %}
 
 <div class="page-head">
-    <h1>Датчики</h1>
+    <h1>{{ t('sensors.title') }}</h1>
 </div>
 
 {% if is_first_setup %}
 <section class="card">
-    <div class="card-title">Первичная настройка датчиков</div>
-    <p class="label">Уличный датчик (#1 Street) уже создан. Проверьте его источник и добавьте минимум один датчик помещения (#2), чтобы система запустила опрос и начальную настройку.</p>
+    <div class="card-title">{{ t('sensors.first_setup_title') }}</div>
+    <p class="label">{{ t('sensors.first_setup_desc') }}</p>
 </section>
 {% endif %}
 
@@ -28,19 +28,19 @@
     <section class="card stack">
         <div class="card-head">
             <div class="card-title">#1 · {{ street_sensor.name }}</div>
-            <span class="label">role: {{ street_sensor.role }} · активен</span>
+            <span class="label">{{ t('sensors.role_badge', role=street_sensor.role) }}</span>
         </div>
 
         <div class="fields">
             <div class="field">
-                <label class="label" for="street_is_real">Источник</label>
+                <label class="label" for="street_is_real">{{ t('sensors.source') }}</label>
                 <select id="street_is_real" name="street_is_real" class="inp js-source-toggle" data-mac-target="street_mac">
-                    <option value="0" {% if not street_sensor.is_real %}selected{% endif %}>Виртуальный (сайт погоды)</option>
-                    <option value="1" {% if street_sensor.is_real %}selected{% endif %}>Физический (BLE-датчик)</option>
+                    <option value="0" {% if not street_sensor.is_real %}selected{% endif %}>{{ t('sensors.source_virtual_weather') }}</option>
+                    <option value="1" {% if street_sensor.is_real %}selected{% endif %}>{{ t('sensors.source_physical_ble') }}</option>
                 </select>
             </div>
             <div class="field">
-                <label class="label" for="street_mac">MAC-адрес</label>
+                <label class="label" for="street_mac">{{ t('sensors.mac') }}</label>
                 <input type="text" id="street_mac" name="street_mac" class="inp" value="{{ street_sensor.mac }}" placeholder="AA:BB:CC:DD:EE:FF" {% if not street_sensor.is_real %}disabled{% else %}required{% endif %}>
             </div>
         </div>
@@ -55,69 +55,69 @@
             <input type="hidden" name="s_{{ idx }}_id" value="{{ s.id }}">
 
             <div class="card-head">
-                <div class="card-title">#{{ s.id }}{% if s.id == 2 %} · Основной (отопление / программатор){% endif %}</div>
+                <div class="card-title">#{{ s.id }}{% if s.id == 2 %} · {{ t('sensors.main_badge') }}{% endif %}</div>
                 {% if s.id > 2 %}
-                <button type="button" class="btn-del js-remove-card" title="Удалить / отключить" aria-label="Удалить датчик">×</button>
+                <button type="button" class="btn-del js-remove-card" title="{{ t('sensors.remove_disable') }}" aria-label="{{ t('sensors.remove_disable') }}">×</button>
                 {% endif %}
             </div>
 
             <div class="fields">
                 <div class="field">
-                    <label class="label" for="s_{{ idx }}_name">Название</label>
-                    <input type="text" id="s_{{ idx }}_name" name="s_{{ idx }}_name" class="inp" value="{{ s.name }}" placeholder="Например: Подвал" required>
+                    <label class="label" for="s_{{ idx }}_name">{{ t('sensors.name') }}</label>
+                    <input type="text" id="s_{{ idx }}_name" name="s_{{ idx }}_name" class="inp" value="{{ s.name }}" placeholder="{{ t('sensors.name_placeholder') }}" required>
                 </div>
                 <div class="field">
-                    <label class="label" for="s_{{ idx }}_room">Комната</label>
-                    <input type="text" id="s_{{ idx }}_room" name="s_{{ idx }}_room" class="inp" value="{{ s.room }}" placeholder="Комната">
+                    <label class="label" for="s_{{ idx }}_room">{{ t('sensors.room') }}</label>
+                    <input type="text" id="s_{{ idx }}_room" name="s_{{ idx }}_room" class="inp" value="{{ s.room }}" placeholder="{{ t('sensors.room') }}">
                 </div>
                 <div class="field">
-                    <label class="label" for="s_{{ idx }}_is_real">Источник</label>
+                    <label class="label" for="s_{{ idx }}_is_real">{{ t('sensors.source') }}</label>
                     <select id="s_{{ idx }}_is_real" name="s_{{ idx }}_is_real" class="inp js-source-toggle" data-mac-target="s_{{ idx }}_mac">
-                        <option value="1" {% if s.is_real %}selected{% endif %}>Физический (BLE)</option>
-                        <option value="0" {% if not s.is_real %}selected{% endif %}>Виртуальный</option>
+                        <option value="1" {% if s.is_real %}selected{% endif %}>{{ t('sensors.source_physical_short') }}</option>
+                        <option value="0" {% if not s.is_real %}selected{% endif %}>{{ t('sensors.source_virtual_short') }}</option>
                     </select>
                 </div>
                 <div class="field">
-                    <label class="label" for="s_{{ idx }}_mac">MAC-адрес</label>
+                    <label class="label" for="s_{{ idx }}_mac">{{ t('sensors.mac') }}</label>
                     <input type="text" id="s_{{ idx }}_mac" name="s_{{ idx }}_mac" class="inp" value="{{ s.mac }}" placeholder="AA:BB:CC:DD:EE:FF" {% if not s.is_real %}disabled{% else %}required{% endif %}>
                 </div>
                 <div class="field">
-                    <label class="label" for="s_{{ idx }}_role">Роль</label>
+                    <label class="label" for="s_{{ idx }}_role">{{ t('sensors.role') }}</label>
                     <select id="s_{{ idx }}_role" name="s_{{ idx }}_role" class="inp">
                         {% for role_opt in roles %}
-                        <option value="{{ role_opt }}" {% if s.role == role_opt %}selected{% endif %}>{{ role_opt }}</option>
+                        <option value="{{ role_opt }}" {% if s.role == role_opt %}selected{% endif %}>{{ t('role.' ~ role_opt) }}</option>
                         {% endfor %}
                     </select>
                 </div>
                 <div class="field">
-                    <label class="label" for="s_{{ idx }}_height">Высота, м</label>
+                    <label class="label" for="s_{{ idx }}_height">{{ t('sensors.height') }}</label>
                     <input type="number" step="0.1" id="s_{{ idx }}_height" name="s_{{ idx }}_height" class="inp" value="{{ s.height }}" required>
                 </div>
                 <div class="field">
-                    <label class="label" for="s_{{ idx }}_branch">Ветка</label>
+                    <label class="label" for="s_{{ idx }}_branch">{{ t('sensors.branch') }}</label>
                     <input type="number" min="0" id="s_{{ idx }}_branch" name="s_{{ idx }}_branch" class="inp" value="{{ s.branch }}" required>
                 </div>
                 <div class="field">
-                    <label class="label" for="s_{{ idx }}_sort_order">Порядок</label>
+                    <label class="label" for="s_{{ idx }}_sort_order">{{ t('sensors.sort_order') }}</label>
                     <input type="number" min="0" id="s_{{ idx }}_sort_order" name="s_{{ idx }}_sort_order" class="inp" value="{{ s.sort_order }}" required>
                 </div>
             </div>
 
             {% if s.id == 2 %}
             <input type="hidden" name="s_{{ idx }}_enabled" value="1">
-            <div class="label">Активен (обязательный датчик)</div>
+            <div class="label">{{ t('sensors.active_required') }}</div>
             {% else %}
             <label class="check-field" for="s_{{ idx }}_enabled">
                 <input type="checkbox" id="s_{{ idx }}_enabled" name="s_{{ idx }}_enabled" value="1" class="js-enabled-toggle" {% if s.enabled %}checked{% endif %}>
-                <span>Активен (при отключении сохраняется история)</span>
+                <span>{{ t('sensors.active_archive') }}</span>
             </label>
             {% endif %}
         </section>
         {% endfor %}
     </div>
 
-    <button type="button" class="btn-add" id="addSensorBtn">+ Добавить датчик</button>
-    <button type="submit" class="btn btn-start">Сохранить датчики</button>
+    <button type="button" class="btn-add" id="addSensorBtn">{{ t('sensors.add_btn') }}</button>
+    <button type="submit" class="btn btn-start">{{ t('sensors.save_btn') }}</button>
 </form>
 
 <template id="sensorCardTpl">
@@ -126,55 +126,55 @@
         <input type="hidden" name="s___IDX___id" value="__SID__">
 
         <div class="card-head">
-            <div class="card-title">#__SID__ · Новый датчик</div>
-            <button type="button" class="btn-del js-remove-card" title="Удалить" aria-label="Удалить датчик">×</button>
+            <div class="card-title">#__SID__ · {{ t('sensors.new_sensor_card') }}</div>
+            <button type="button" class="btn-del js-remove-card" title="{{ t('sensors.remove_disable') }}" aria-label="{{ t('sensors.remove_disable') }}">×</button>
         </div>
 
         <div class="fields">
             <div class="field">
-                <label class="label" for="s___IDX___name">Название</label>
-                <input type="text" id="s___IDX___name" name="s___IDX___name" class="inp" placeholder="Название" required>
+                <label class="label" for="s___IDX___name">{{ t('sensors.name') }}</label>
+                <input type="text" id="s___IDX___name" name="s___IDX___name" class="inp" placeholder="{{ t('sensors.name') }}" required>
             </div>
             <div class="field">
-                <label class="label" for="s___IDX___room">Комната</label>
-                <input type="text" id="s___IDX___room" name="s___IDX___room" class="inp" placeholder="Комната">
+                <label class="label" for="s___IDX___room">{{ t('sensors.room') }}</label>
+                <input type="text" id="s___IDX___room" name="s___IDX___room" class="inp" placeholder="{{ t('sensors.room') }}">
             </div>
             <div class="field">
-                <label class="label" for="s___IDX___is_real">Источник</label>
+                <label class="label" for="s___IDX___is_real">{{ t('sensors.source') }}</label>
                 <select id="s___IDX___is_real" name="s___IDX___is_real" class="inp js-source-toggle" data-mac-target="s___IDX___mac">
-                    <option value="1" selected>Физический (BLE)</option>
-                    <option value="0">Виртуальный</option>
+                    <option value="1" selected>{{ t('sensors.source_physical_short') }}</option>
+                    <option value="0">{{ t('sensors.source_virtual_short') }}</option>
                 </select>
             </div>
             <div class="field">
-                <label class="label" for="s___IDX___mac">MAC-адрес</label>
+                <label class="label" for="s___IDX___mac">{{ t('sensors.mac') }}</label>
                 <input type="text" id="s___IDX___mac" name="s___IDX___mac" class="inp" placeholder="AA:BB:CC:DD:EE:FF" required>
             </div>
             <div class="field">
-                <label class="label" for="s___IDX___role">Роль</label>
+                <label class="label" for="s___IDX___role">{{ t('sensors.role') }}</label>
                 <select id="s___IDX___role" name="s___IDX___role" class="inp">
                     {% for role_opt in roles %}
-                    <option value="{{ role_opt }}">{{ role_opt }}</option>
+                    <option value="{{ role_opt }}">{{ t('role.' ~ role_opt) }}</option>
                     {% endfor %}
                 </select>
             </div>
             <div class="field">
-                <label class="label" for="s___IDX___height">Высота, м</label>
+                <label class="label" for="s___IDX___height">{{ t('sensors.height') }}</label>
                 <input type="number" step="0.1" id="s___IDX___height" name="s___IDX___height" class="inp" value="0.0" required>
             </div>
             <div class="field">
-                <label class="label" for="s___IDX___branch">Ветка</label>
+                <label class="label" for="s___IDX___branch">{{ t('sensors.branch') }}</label>
                 <input type="number" min="0" id="s___IDX___branch" name="s___IDX___branch" class="inp" value="0" required>
             </div>
             <div class="field">
-                <label class="label" for="s___IDX___sort_order">Порядок</label>
+                <label class="label" for="s___IDX___sort_order">{{ t('sensors.sort_order') }}</label>
                 <input type="number" min="0" id="s___IDX___sort_order" name="s___IDX___sort_order" class="inp" value="__SID__" required>
             </div>
         </div>
 
         <label class="check-field" for="s___IDX___enabled">
             <input type="checkbox" id="s___IDX___enabled" name="s___IDX___enabled" value="1" class="js-enabled-toggle" checked>
-            <span>Активен</span>
+            <span>{{ t('sensors.active') }}</span>
         </label>
     </section>
 </template>

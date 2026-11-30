@@ -398,7 +398,7 @@ normalize_lang() {
     v="${v:0:2}"
     case "$v" in
         ru) REPLY="ru" ;;
-        uk|ua) REPLY="uk" ;;
+        uk|uk) REPLY="uk" ;;
         de) REPLY="de" ;;
         *) REPLY="en" ;;
     esac

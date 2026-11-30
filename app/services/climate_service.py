@@ -33,6 +33,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from typing import Any, Dict, Generator, List, NamedTuple, Optional, Set, Tuple
 
+from app.core.languages import t
 from app.db import crud
 from app.db.connection import get_db_connection
 
@@ -666,7 +667,13 @@ def refresh_period_stats(
                 crud.query_sync(sql, to_upsert, conn=c)
                 done = len(to_upsert)
     except sqlite3.OperationalError as exc:
-        work_log.warning(f"Period link stats refresh skipped/failed: {exc}")
+        work_log.warning(
+            f"Period link stats refresh skipped/failed: {exc}",
+            extra={
+                "i18n_key": "log.period_stats_failed",
+                "i18n_params": {"error": str(exc)},
+            },
+        )
         return 0
     return done
 
@@ -792,12 +799,20 @@ def _fill_sensor_from_previous(
         humi = prev.get(f"humi_{sid}")
         _write_sensor_fields(data, sid, temp, humi, 0.0, False)
         work_log.warning(
-            f"Sensor '{name}' (#{sid}) unavailable and no linked source responded: repeated previous record."
+            f"Sensor '{name}' (#{sid}) unavailable and no linked source responded: repeated previous record.",
+            extra={
+                "i18n_key": "log.sensor_repeated_prev",
+                "i18n_params": {"name": name, "id": sid},
+            },
         )
     else:
         _write_sensor_fields(data, sid, None, None, 0.0, False)
         work_log.warning(
-            f"Sensor '{name}' (#{sid}) unavailable with no linked source and no history: recorded NULL."
+            f"Sensor '{name}' (#{sid}) unavailable with no linked source and no history: recorded NULL.",
+            extra={
+                "i18n_key": "log.sensor_null_history",
+                "i18n_params": {"name": name, "id": sid},
+            },
         )
 
 
@@ -1258,6 +1273,10 @@ def get_time_difference_str(start_str: str, now_str: str) -> str:
             diff += 1440
         hours = diff // 60
         minutes = diff % 60
-        return f"{hours} h {minutes} min" if hours > 0 else f"{minutes} min"
+        return (
+            t("unit.elapsed_hm", h=hours, m=minutes)
+            if hours > 0
+            else t("unit.elapsed_m", m=minutes)
+        )
     except Exception:
         return "—"

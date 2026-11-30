@@ -1,31 +1,38 @@
 <!-- templates/legacy/base.html -->
 <!DOCTYPE html>
-<html lang="ru">
+<html lang="{{ get_current_language() }}">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     {% if website_return_time %}
     <meta http-equiv="refresh" content="{{ website_return_time }}">
     {% endif %}
-    <title>{% block title %}Управление климатом{% endblock %}</title>
-    <link rel="stylesheet" href="/static/css/legacy.css?v=6">
+    <title>{% block title %}{{ t('dash.title_legacy') }}{% endblock %}</title>
+    <link rel="stylesheet" href="/static/css/legacy.css?v=7">
 </head>
 <body>
     {% set cycle_info = get_cycle_logs() %}
     {% set hdr = get_header_info() %}
+    {% set path = (request.url.path.rstrip('/') or '/') if request is defined else '/' %}
     <header class="navbar {% if cycle_info.status == 'warning' %}navbar-warning{% elif cycle_info.status == 'error' %}navbar-error{% endif %}">
         <div class="nav-container">
-            <a href="/" class="nav-brand">🌡️ Климат</a>
+            <a href="/" class="nav-brand">🌡️ {{ t('nav.brand') }}</a>
             <nav class="nav-menu">
-                <a href="/" class="nav-link">🏠 Главная</a>
-                <a href="/ventilation" class="nav-link">💨 Проветривание</a>
-                <a href="/heating" class="nav-link">🔥 Отопление</a>
-                <a href="/programmer" class="nav-link">⏱️ Программатор</a>
-                <a href="/graphs" class="nav-link">📈 Графики</a>
-                <a href="/gas/table" class="nav-link">📋 Таблица</a>
-                <a href="/gas" class="nav-link">📟 Газ</a>
-                <a href="/sensors" class="nav-link">📡 Датчики</a>
-                <a href="/settings" class="nav-link">⚙️ Настройки</a>
+                <a href="/" class="nav-link">🏠 {{ t('nav.home') }}</a>
+                <a href="/ventilation" class="nav-link">💨 {{ t('nav.ventilation') }}</a>
+                <a href="/heating" class="nav-link">🔥 {{ t('nav.heating') }}</a>
+                <a href="/programmer" class="nav-link">⏱️ {{ t('nav.programmer') }}</a>
+                <a href="/graphs" class="nav-link">📈 {{ t('nav.graphs') }}</a>
+                <a href="/gas/table" class="nav-link">📋 {{ t('nav.table') }}</a>
+                <a href="/gas" class="nav-link">📟 {{ t('nav.gas') }}</a>
+                <a href="/sensors" class="nav-link">📡 {{ t('nav.sensors') }}</a>
+                <a href="/settings" class="nav-link">⚙️ {{ t('nav.settings') }}</a>
+                <form action="/api/language" method="post" class="lang-switch-form">
+                    <input type="hidden" name="next" value="{{ path }}">
+                    {% for opt in get_language_options() %}
+                    <button type="submit" name="language" value="{{ opt.code }}" class="lang-btn{% if get_current_language() == opt.code %} active{% endif %}">{{ opt.label }}</button>
+                    {% endfor %}
+                </form>
             </nav>
         </div>
         <div class="hdr-info">
@@ -34,23 +41,23 @@
                 <span>{{ hdr.temp_sensor_name }}: <span class="hdr-min">{{ hdr.t_min }}</span> | <strong>{{ hdr.t_now }}</strong> | <span class="hdr-max">{{ hdr.t_max }}</span></span>
             </div>
             <div class="hdr-row">
-                <span>Ул {{ hdr.h_street }}</span>
-                <span>Влажность: {{ hdr.humi_sensor_name }}: <span class="hdr-min">{{ hdr.h_min }}</span> | <strong{% if hdr.floor_zone and hdr.floor_zone != 'none' %} class="hdr-humi hdr-zone-{{ hdr.floor_zone }}"{% endif %}>{{ hdr.h_now }}</strong> | <span class="hdr-max">{{ hdr.h_max }}</span></span>
+                <span>{{ t('hdr.street_short') }} {{ hdr.h_street }}</span>
+                <span>{{ t('hdr.humidity') }} {{ hdr.humi_sensor_name }}: <span class="hdr-min">{{ hdr.h_min }}</span> | <strong{% if hdr.floor_zone and hdr.floor_zone != 'none' %} class="hdr-humi hdr-zone-{{ hdr.floor_zone }}"{% endif %}>{{ hdr.h_now }}</strong> | <span class="hdr-max">{{ hdr.h_max }}</span></span>
                 {% for item in hdr.extra_humidity_sensors|default([]) %}
                 <span>{{ item.name }} {{ item.humi }}</span>
                 {% endfor %}
             </div>
             {% if hdr.heating or hdr.ventilation %}
             <div class="hdr-row">
-                {% if hdr.heating %}<span class="hdr-heat">Отопление</span>{% endif %}
-                {% if hdr.ventilation %}<span class="hdr-vent">Проветривание</span>{% endif %}
+                {% if hdr.heating %}<span class="hdr-heat">{{ t('nav.heating') }}</span>{% endif %}
+                {% if hdr.ventilation %}<span class="hdr-vent">{{ t('nav.ventilation') }}</span>{% endif %}
             </div>
             {% endif %}
         </div>
         {% if cycle_info.messages %}
         <ul class="cycle-alerts">
             {% for msg in cycle_info.messages %}
-            <li>⚠️ [Цикл #{{ cycle_info.cycle_id }}] {{ msg }}</li>
+            <li>⚠️ [{{ t('common.cycle') }} #{{ cycle_info.cycle_id }}] {{ msg }}</li>
             {% endfor %}
         </ul>
         {% endif %}

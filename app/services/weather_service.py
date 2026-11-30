@@ -68,12 +68,21 @@ async def fetch_site_weather_data() -> Optional[Dict[str, float]]:
     key_str = api_key.get_secret_value() if api_key else ""
 
     if not key_str and provider not in _KEYLESS:
-        work_log.warning("Weather API key is not configured.")
+        work_log.warning(
+            "Weather API key is not configured.",
+            extra={"i18n_key": "log.weather_no_key"},
+        )
         return None
 
     url = _build_url(provider, key_str)
     if url is None:
-        work_log.warning(f"Unknown weather provider: {provider}")
+        work_log.warning(
+            f"Unknown weather provider: {provider}",
+            extra={
+                "i18n_key": "log.weather_unknown_provider",
+                "i18n_params": {"provider": provider},
+            },
+        )
         return None
 
     try:
@@ -81,9 +90,21 @@ async def fetch_site_weather_data() -> Optional[Dict[str, float]]:
         temp, humi = _extract(provider, data)
         return {"temp": round(temp, 1), "humi": round(humi, 1)}
     except urllib.error.URLError as e:
-        work_log.error(f"[{provider.value}] Connection error: {e}")
+        work_log.error(
+            f"[{provider.value}] Connection error: {e}",
+            extra={
+                "i18n_key": "log.weather_fetch_error",
+                "i18n_params": {"provider": provider.value, "error": str(e)},
+            },
+        )
     except Exception as e:
-        work_log.error(f"[{provider.value}] Error fetching weather data: {e}")
+        work_log.error(
+            f"[{provider.value}] Error fetching weather data: {e}",
+            extra={
+                "i18n_key": "log.weather_fetch_error",
+                "i18n_params": {"provider": provider.value, "error": str(e)},
+            },
+        )
 
     return None
 
@@ -119,7 +140,13 @@ async def fetch_or_cached_site_weather(
     if not from_cache:
         weather_data = await fetch_site_weather_data()
         if not weather_data:
-            work_log.warning(f"Failed to retrieve weather data from {provider_name}.")
+            work_log.warning(
+                f"Failed to retrieve weather data from {provider_name}.",
+                extra={
+                    "i18n_key": "log.weather_unavailable",
+                    "i18n_params": {"provider": provider_name},
+                },
+            )
             return None
         site_temp = weather_data["temp"]
         site_humi = weather_data["humi"]

@@ -10,7 +10,12 @@ from pydantic import ValidationError
 
 from app.core.config import ProgrammerMode, settings as config_settings
 from app.core.db_settings import get_settings_db, update_settings as update_settings_db
-from app.core.languages import SUPPORTED_LANGUAGES, normalize_language
+from app.core.languages import (
+    SUPPORTED_LANGUAGES,
+    get_language_options,
+    normalize_language,
+    set_current_language,
+)
 from app.dependencies import get_template_path, get_templates
 from app.schemas.settings_schema import SystemSettingsUpdate
 
@@ -69,6 +74,7 @@ async def get_settings_page(
     context = {
         "programmer_modes": [mode.value for mode in ProgrammerMode],
         "supported_languages": list(SUPPORTED_LANGUAGES),
+        "language_options": get_language_options(),
         **settings_dict,
     }
 
@@ -143,3 +149,22 @@ async def update_settings(
         api_log.warning(f"POST /api/settings/update validation failed: {exc}")
 
     return RedirectResponse(url="/settings", status_code=status.HTTP_303_SEE_OTHER)
+
+
+@router.post("/api/language")
+async def switch_language(request: Request) -> RedirectResponse:
+    """Switch active UI language in settings_table and redirect back to the current page."""
+    form_data = await request.form()
+    lang_code = normalize_language(str(form_data.get("language") or ""))
+    next_url = str(form_data.get("next") or "/").strip()
+    if not next_url.startswith("/") or next_url.startswith("//"):
+        next_url = "/"
+
+    set_current_language(lang_code)
+    try:
+        dto = SystemSettingsUpdate(language=lang_code)
+        await update_settings_db(dto, log_to_api=True)
+    except ValidationError as exc:
+        api_log.warning(f"POST /api/language validation failed: {exc}")
+
+    return RedirectResponse(url=next_url, status_code=status.HTTP_303_SEE_OTHER)

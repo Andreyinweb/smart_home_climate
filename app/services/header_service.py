@@ -4,21 +4,22 @@ import logging
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
+from app.core.languages import t
 from app.db import crud as db
 
 work_log = logging.getLogger("climat_app.header_service")
 
 _EMPTY = "—"
-_WEEKDAYS = ("Mo", "Tu", "We", "Th", "Fr", "Sa", "Su")
 
 
 def _fmt_time(timestamp: Any) -> str:
-    """Format '2026-11-13 01:40:33' -> 'Fr 01:40:33', falling back to time or em-dash."""
+    """Format '2026-11-13 01:40:33' -> '<localized weekday> 01:40:33', or return em-dash."""
     if not timestamp:
         return _EMPTY
     text = str(timestamp)
     try:
-        day = _WEEKDAYS[datetime.strptime(text[:19], "%Y-%m-%d %H:%M:%S").weekday()]
+        weekday_idx = datetime.strptime(text[:19], "%Y-%m-%d %H:%M:%S").weekday()
+        day = t(f"day.{weekday_idx}")
         return f"{day} {text[11:19]}"
     except ValueError:
         return text[11:19] or _EMPTY

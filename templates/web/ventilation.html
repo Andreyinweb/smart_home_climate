@@ -9,7 +9,7 @@
 {% macro tm(v) -%}{{ v if v else '—' }}{%- endmacro %}
 
 {% macro src(f) -%}
-{%- if f is defined and f is not none -%}{{ 'датчик' if f else 'расчёт' }}{%- endif -%}
+{%- if f is defined and f is not none -%}{{ t('common.sensor') if f else t('common.calc') }}{%- endif -%}
 {%- endmacro %}
 
 {# Comparison row: Start / Now (Finish) / Delta #}
@@ -22,12 +22,12 @@
 </tr>
 {%- endmacro %}
 
-{% block title %}Проветривание{% endblock %}
+{% block title %}{{ t('vent.title') }}{% endblock %}
 
 {% block content %}
 
 <div class="page-head">
-    <h1>Проветривание</h1>
+    <h1>{{ t('vent.title') }}</h1>
 </div>
 
 <!-- Controls -->
@@ -35,12 +35,12 @@
     <div class="btn-row">
         <form action="/api/ventilation/start" method="post">
             <button type="submit" class="btn {{ btn_start_class if btn_start_class else 'btn-start' }}" {{ btn_start_disabled if btn_start_disabled else '' }}>
-                {{ ico('wind') }}Запустить
+                {{ ico('wind') }}{{ t('vent.start') }}
             </button>
         </form>
         <form action="/api/ventilation/stop" method="post">
             <button type="submit" class="btn {{ btn_stop_class if btn_stop_class else 'btn-disabled' }}" {{ btn_stop_disabled if btn_stop_disabled else '' }}>
-                {{ ico('close') }}Остановить
+                {{ ico('close') }}{{ t('vent.stop') }}
             </button>
         </form>
     </div>
@@ -59,10 +59,10 @@
     <table class="t vt">
         <thead>
             <tr>
-                <th>Параметр</th>
-                <th>Пуск<b>{{ tm(vent_start_time) }}</b></th>
-                <th>{% if vent_active or not latest_vent_exists %}Сейчас{% else %}Финиш{% endif %}<b>{{ tm(vent_now_time) }}</b></th>
-                <th>Дельта<b>{{ tm(vent_difference_time) }}</b></th>
+                <th>{{ t('vent.param') }}</th>
+                <th>{{ t('vent.col_start') }}<b>{{ tm(vent_start_time) }}</b></th>
+                <th>{% if vent_active or not latest_vent_exists %}{{ t('vent.col_now') }}{% else %}{{ t('vent.col_finish') }}{% endif %}<b>{{ tm(vent_now_time) }}</b></th>
+                <th>{{ t('vent.col_delta') }}<b>{{ tm(vent_difference_time) }}</b></th>
             </tr>
         </thead>
         <tbody>
@@ -76,18 +76,18 @@
 <!-- Initial readings (transposed: rows = climate-role sensors, cols = T, RH, AH, DP) -->
 <section class="card">
     <div class="card-head">
-        <h2 class="card-title">Начальные показатели</h2>
-        <span class="label">Время: <span class="text-blue">{{ tm(vent_start_time) }}</span></span>
+        <h2 class="card-title">{{ t('vent.initial') }}</h2>
+        <span class="label">{{ t('vent.time') }} <span class="text-blue">{{ tm(vent_start_time) }}</span></span>
     </div>
 
     <table class="t">
         <thead>
             <tr>
                 <th></th>
-                <th>Т<br>°C</th>
-                <th>ОВ<br>%</th>
-                <th>АВ<br>г/м³</th>
-                <th>ТР<br>°C</th>
+                <th>{{ t('vent.t_col_html')|safe }}</th>
+                <th>{{ t('vent.rh_col_html')|safe }}</th>
+                <th>{{ t('vent.ah_col_html')|safe }}</th>
+                <th>{{ t('vent.dp_col_html')|safe }}</th>
             </tr>
         </thead>
         <tbody>
@@ -104,8 +104,8 @@
     </table>
 
     <div class="foot">
-        <span>Проветривание</span>
-        <b>{{ n(before_humidity_difference if before_humidity_difference is defined else 0, 2) }} г/м³</b>
+        <span>{{ t('dash.vent_short') }}</span>
+        <b>{{ n(before_humidity_difference if before_humidity_difference is defined else 0, 2) }} {{ t('unit.gm3') }}</b>
     </div>
 </section>
 

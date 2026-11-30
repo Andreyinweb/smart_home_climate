@@ -57,14 +57,14 @@ DEFAULT_LANGUAGE = "en"
 
 def normalize_language(value) -> str:
     """
-    Language value -> ru / uk / de / en. The forms ru_RU.UTF-8, ru_RU:ru and RU become ru, ua becomes uk,
+    Language value -> ru / uk / de / en. The forms ru_RU.UTF-8, ru_RU:ru and RU become ru, uk becomes uk,
     an unknown or empty language becomes en (the same rules as normalize_lang in run.sh).
 
-    Значення мови -> ru / uk / de / en. Вигляд ru_RU.UTF-8, ru_RU:ru та RU стає ru, ua стає uk,
+    Значення мови -> ru / uk / de / en. Вигляд ru_RU.UTF-8, ru_RU:ru та RU стає ru, uk стає uk,
     невідома або порожня мова стає en (ті самі правила, що normalize_lang у run.sh).
     """
     code = str(value or "").split(":")[0].strip().lower()[:2]
-    if code == "ua":
+    if code == "uk":
         code = "uk"
     return code if code in SUPPORTED_LANGUAGES else DEFAULT_LANGUAGE
 

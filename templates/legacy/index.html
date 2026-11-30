@@ -1,7 +1,7 @@
 <!-- templates/legacy/index.html -->
 {% extends "legacy/base.html" %}
 
-{% block title %}Главная новая программа{% endblock %}
+{% block title %}{{ t('dash.title_legacy') }}{% endblock %}
 
 {% block content %}
 <div class="dashboard_router-grid">
@@ -11,13 +11,13 @@
         <div class="card-header">
             <div>
                 <h2 class="card-title">
-                    📊 Текущие показатели
+                    📊 {{ t('dash.current_readings') }}
                     {% if active_mode %}
                     <span class="badge badge-green badge-inline">{{ active_mode }}</span>
                     {% endif %}
                 </h2>
                 <div class="text-gray card-submeta">
-                    Дата: <span class="text-blue val-bold">{{ timestamp if timestamp else '—' }}</span> | ОВ max: <span class="text-blue val-bold">{{ "%.1f"|format(max_rh) if max_rh is defined and max_rh is not none else '0.0' }}%</span>
+                    {{ t('dash.date') }} <span class="text-blue val-bold">{{ timestamp if timestamp else '—' }}</span> | {{ t('dash.rh_max') }} <span class="text-blue val-bold">{{ "%.1f"|format(max_rh) if max_rh is defined and max_rh is not none else '0.0' }}%</span>
                 </div>
             </div>
         </div>
@@ -25,11 +25,11 @@
         <table class="table-compact">
             <thead>
                 <tr>
-                    <th>Датчик</th>
-                    <th>Т (°C)</th>
-                    <th>ОВ (%)</th>
-                    <th>АВ (г/м³)</th>
-                    <th>ТР (°C)</th>
+                    <th>{{ t('dash.sensor_col') }}</th>
+                    <th>{{ t('dash.temp_col') }}</th>
+                    <th>{{ t('dash.rh_col') }}</th>
+                    <th>{{ t('dash.ah_col') }}</th>
+                    <th>{{ t('dash.dp_col') }}</th>
                 </tr>
             </thead>
             <tbody>
@@ -38,7 +38,7 @@
                     <td class="val-bold">
                         {{ s.name }}
                         {% if s.sensor_or_calc is not none %}
-                        <span class="text-blue sensor-src-tag">({{ 'Датчик' if s.sensor_or_calc else 'Расчёт' }})</span>
+                        <span class="text-blue sensor-src-tag">({{ t('common.sensor_cap') if s.sensor_or_calc else t('common.calc_cap') }})</span>
                         {% endif %}
                     </td>
                     <td>{{ "%.1f"|format(s.temp) if s.temp is not none else '—' }}</td>
@@ -53,12 +53,12 @@
         <!-- System calculation summary -->
         <div class="status-bar">
             <div>
-                <strong>Проветривание:</strong> {{ "%.2f"|format(humidity_difference) if humidity_difference is defined and humidity_difference is not none else '0.00' }} г/м³
-                <span class="badge {{ vent_class if vent_class else 'badge-gray' }}">{{ msg_vent_status if msg_vent_status else 'НЕТ' }} — {{ vent_reason if vent_reason else '' }}</span>
+                <strong>{{ t('dash.vent_label') }}</strong> {{ "%.2f"|format(humidity_difference) if humidity_difference is defined and humidity_difference is not none else '0.00' }} {{ t('unit.gm3') }}
+                <span class="badge {{ vent_class if vent_class else 'badge-gray' }}">{{ msg_vent_status if msg_vent_status else t('common.no_upper') }} — {{ vent_reason if vent_reason else '' }}</span>
             </div>
             <div>
-                <strong>Отопление:</strong>
-                <span class="badge {{ heat_class if heat_class else 'badge-gray' }}">{{ msg_heat_status if msg_heat_status else 'НЕТ' }} {{ heat_info if heat_info else '' }}</span>
+                <strong>{{ t('dash.heat_label') }}</strong>
+                <span class="badge {{ heat_class if heat_class else 'badge-gray' }}">{{ msg_heat_status if msg_heat_status else t('common.no_upper') }} {{ heat_info if heat_info else '' }}</span>
             </div>
         </div>
     </div>
@@ -66,15 +66,15 @@
     <!-- Table 2: Ventilation forecast (climate-role sensors only) -->
     <div class="card {{ vent_display_class if vent_display_class else '' }}">
         <div class="card-header">
-            <h2 class="card-title">💨 Проветривание</h2>
+            <h2 class="card-title">💨 {{ t('dash.vent_short') }}</h2>
         </div>
         <table class="table-compact">
             <thead>
                 <tr>
-                    <th>Датчик</th>
-                    <th>Т (°C)</th>
-                    <th>ОВ (%)</th>
-                    <th>АВ (г/м³)</th>
+                    <th>{{ t('dash.sensor_col') }}</th>
+                    <th>{{ t('dash.temp_col') }}</th>
+                    <th>{{ t('dash.rh_col') }}</th>
+                    <th>{{ t('dash.ah_col') }}</th>
                 </tr>
             </thead>
             <tbody>
@@ -93,15 +93,15 @@
     <!-- Table 3: Heating forecast (climate-role sensors only) -->
     <div class="card {{ heat_display_class if heat_display_class else '' }}">
         <div class="card-header">
-            <h2 class="card-title">🔥 Отопление</h2>
+            <h2 class="card-title">🔥 {{ t('dash.heat_short') }}</h2>
         </div>
         <table class="table-compact">
             <thead>
                 <tr>
-                    <th>Датчик</th>
-                    <th>Т (°C)</th>
-                    <th>ОВ (%)</th>
-                    <th>АВ (г/м³)</th>
+                    <th>{{ t('dash.sensor_col') }}</th>
+                    <th>{{ t('dash.temp_col') }}</th>
+                    <th>{{ t('dash.rh_col') }}</th>
+                    <th>{{ t('dash.ah_col') }}</th>
                 </tr>
             </thead>
             <tbody>
@@ -122,7 +122,7 @@
     <div class="card">
         <div class="volts-legacy">
             {% for s in battery_sensors %}
-            <span class="badge badge-gray">🔋 {{ s.name }}: {{ "%.3f"|format(s.voltage) if s.voltage is not none else '0.000' }} В</span>
+            <span class="badge badge-gray">🔋 {{ s.name }}: {{ "%.3f"|format(s.voltage) if s.voltage is not none else '0.000' }} {{ t('unit.v') }}</span>
             {% endfor %}
         </div>
     </div>

@@ -198,7 +198,10 @@ async def lifespan(app: FastAPI):
                         # 4. Refresh header cache after sensor write / programmer evaluation
                         await refresh_header()
                 else:
-                    work_log.warning("[Cycle] No data received from BLE sensors.")
+                    work_log.warning(
+                        "[Cycle] No data received from BLE sensors.",
+                        extra={"i18n_key": "log.cycle_no_ble_data"},
+                    )
 
                 await relay_ctrl.verification_relay()
 
@@ -214,17 +217,26 @@ async def lifespan(app: FastAPI):
 
                 if settings.app_env.value == "PREVIOUS":
                     work_log.warning(
-                        "[Cycle] Running backup program copy. MODE: PREVIOUS"
+                        "[Cycle] Running backup program copy. MODE: PREVIOUS",
+                        extra={"i18n_key": "log.cycle_previous_mode"},
                     )
 
             except asyncio.TimeoutError:
-                work_log.error("[Cycle] BLE sensor polling timed out.")
+                work_log.error(
+                    "[Cycle] BLE sensor polling timed out.",
+                    extra={"i18n_key": "log.cycle_ble_timeout"},
+                )
             except asyncio.CancelledError:
                 work_log.info("[Cycle] Stopped background BLE polling task.")
                 break
             except Exception as e:
                 work_log.error(
-                    f"[Cycle] Error polling and processing data: {e}", exc_info=True
+                    f"[Cycle] Error polling and processing data: {e}",
+                    exc_info=True,
+                    extra={
+                        "i18n_key": "log.cycle_error",
+                        "i18n_params": {"error": str(e)},
+                    },
                 )
 
             sys_settings = await get_settings_db()

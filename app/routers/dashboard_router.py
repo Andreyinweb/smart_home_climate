@@ -9,6 +9,7 @@ from fastapi.templating import Jinja2Templates
 
 from app.core.config import settings
 from app.core.db_settings import get_settings_db, update_settings
+from app.core.languages import t
 from app.db import crud as db
 from app.dependencies import get_template_path, get_templates
 from app.schemas.settings_schema import SystemSettingsUpdate
@@ -185,14 +186,14 @@ async def get_index(
         humidity_difference = metrics.get("humidity_difference", 0.0)
 
         if vent_status and vent_time_val:
-            msg_vent_status = "ДА"
-            vent_reason = f"Время: {vent_time_val} мин."
+            msg_vent_status = t("common.yes_upper")
+            vent_reason = t("dash.vent_time", min=vent_time_val)
         elif not vent_status:
-            msg_vent_status = "НЕТ"
-            vent_reason = f"dАВ < {abs_tolerance}"
+            msg_vent_status = t("common.no_upper")
+            vent_reason = t("dash.vent_low_ah", tol=abs_tolerance)
         else:
-            msg_vent_status = "НЕТ"
-            vent_reason = "Тяги нет."
+            msg_vent_status = t("common.no_upper")
+            vent_reason = t("dash.vent_no_draft")
 
         if vent_status:
             vent_class = "badge-green"
@@ -205,12 +206,12 @@ async def get_index(
         heating_delta = metrics.get("heating_delta", 0.0)
 
         if heat_status:
-            msg_heat_status = "ДА"
+            msg_heat_status = t("common.yes_upper")
             heat_info = f"+{heating_delta} °C"
             heat_class = "badge-amber"
             heat_display_class = ""
         else:
-            msg_heat_status = "НЕТ"
+            msg_heat_status = t("common.no_upper")
             heat_info = ""
             heat_class = "badge-gray"
             heat_display_class = "d-none"
@@ -226,7 +227,7 @@ async def get_index(
             )
             latest_vent = latest_vent_rows[0] if latest_vent_rows else None
             if latest_vent and latest_vent.get("status_ventilation"):
-                active_modes.append("Проветривание")
+                active_modes.append(t("nav.ventilation"))
         except Exception:
             pass
 
@@ -240,7 +241,7 @@ async def get_index(
             )
             latest_heat = latest_heat_rows[0] if latest_heat_rows else None
             if latest_heat and latest_heat.get("status_heating"):
-                active_modes.append("Отопление")
+                active_modes.append(t("nav.heating"))
         except Exception:
             pass
 
@@ -336,7 +337,7 @@ async def get_ventilation_page(
         vent_active = True
         vent_before = await _load_sensor_row_by_id(latest_vent.get("id"))
         vent_after = latest_sensor
-        card_title = "📊 Сравнение показателей цикла"
+        card_title = t("vent.card_cycle")
     elif latest_vent:
         # Stopped ventilation: show latest completed cycle history.
         vent_active = False
@@ -346,12 +347,12 @@ async def get_ventilation_page(
         vent_before = await _load_sensor_row_by_id(start_id)
         vent_after = await _load_sensor_row_by_id(stop_id)
         start_label = vent_before.get("timestamp") if vent_before else "—"
-        card_title = f"История {start_label}, проветривания"
+        card_title = t("vent.card_history", ts=start_label)
     else:
         # Ventilation has never been started yet.
         vent_active = False
         vent_after = latest_sensor
-        card_title = "Проветривание не включалось"
+        card_title = t("vent.card_never")
 
     if (
         vent_before
@@ -384,9 +385,9 @@ async def get_ventilation_page(
         name = s["name"]
         if _is_climate_display_sensor(s, include_street=False):
             for suffix, unit_label, kind, dec in (
-                ("temp", "Т, °C", "temp", 1),
-                ("humi", "ОВ, %", "rh", 1),
-                ("a_humi", "АВ, г/м³", "ah", 2),
+                ("temp", t("unit.temp_c"), "temp", 1),
+                ("humi", t("unit.rh_pct"), "rh", 1),
+                ("a_humi", t("unit.ah_gm3"), "ah", 2),
             ):
                 col = f"{suffix}_{sid}"
                 before_val = vent_before.get(col) if vent_before else None
