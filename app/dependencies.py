@@ -15,7 +15,6 @@ from app.services.heating_service import HeatingController
 from app.services.programmer_service import Programmer
 from app.services.logs_service import get_current_cycle_logs
 from app.services.header_service import get_header_info
-from app.services.relay_service import RelayController
 
 _templates = Jinja2Templates(directory="templates")
 _templates.env.globals["get_cycle_logs"] = get_current_cycle_logs
@@ -24,7 +23,7 @@ _templates.env.globals["t"] = t
 _templates.env.globals["get_current_language"] = get_current_language
 _templates.env.globals["get_language_label"] = get_language_label
 _templates.env.globals["get_language_options"] = get_language_options
-_relay_controller: Optional[RelayController] = None
+_heating_controller: Optional[HeatingController] = None
 
 
 def get_templates() -> Jinja2Templates:
@@ -55,19 +54,12 @@ def get_template_path(template_name: str, request: Request) -> str:
     return f"legacy/{template_name}"
 
 
-def get_relay_controller() -> RelayController:
-    """Singleton provider for the USB relay controller."""
-    global _relay_controller
-    if _relay_controller is None:
-        _relay_controller = RelayController()
-    return _relay_controller
-
-
-def get_heating_controller(
-    relay: RelayController = Depends(get_relay_controller),
-) -> HeatingController:
-    """Provider for the heating controller service."""
-    return HeatingController(relay=relay)
+def get_heating_controller() -> HeatingController:
+    """Singleton provider for the heating & USB relay controller."""
+    global _heating_controller
+    if _heating_controller is None:
+        _heating_controller = HeatingController()
+    return _heating_controller
 
 
 def get_programmer(

@@ -13,7 +13,6 @@ import app.services.logs_service as logs_service
 import app.db.crud as db
 from app.db.connection import get_db_connection
 from app.dependencies import (
-    get_relay_controller,
     get_heating_controller,
     get_programmer,
 )
@@ -66,8 +65,7 @@ async def lifespan(app: FastAPI):
     work_log.info("-" * 80)
 
     # Create controller singletons once for both the polling loop and shutdown handler.
-    relay_ctrl = get_relay_controller()
-    heating_ctrl = get_heating_controller(relay=relay_ctrl)
+    heating_ctrl = get_heating_controller()
     programmer = get_programmer(heating_controller=heating_ctrl)
 
     # Ensure Street (id=1) exists if name_sensor is empty, then check for id >= 2.
@@ -193,7 +191,9 @@ async def lifespan(app: FastAPI):
                         if main_temp is not None:
                             await heating_ctrl.check_temperature(main_temp)
                         # 3. Safety min/max limits
-                        await heating_ctrl.min_max_temperature(sensor_record)
+                        await heating_ctrl.min_max_temperature(
+                            sensor_record, temp_sensor_id=temp_id
+                        )
                     finally:
                         # 4. Refresh header cache after sensor write / programmer evaluation
                         await refresh_header()
@@ -203,7 +203,7 @@ async def lifespan(app: FastAPI):
                         extra={"i18n_key": "log.cycle_no_ble_data"},
                     )
 
-                await relay_ctrl.verification_relay()
+                await heating_ctrl.verification_relay()
 
                 today_str = timestamp_str[:10]
                 if last_backup_date != today_str:
@@ -288,7 +288,7 @@ async def lifespan(app: FastAPI):
     # 2. Failsafe: force relay off regardless of the result above.
     try:
         work_log.info("[Lifespan] Failsafe boiler relay turn off (stop_programm=1)...")
-        await relay_ctrl.turn_off(stop_programm=1)
+        await heating_ctrl.relay_turn_off(stop_programm=1)
     except Exception as e:
         work_log.error(f"[Lifespan] Error during failsafe relay turn off: {e}")
 

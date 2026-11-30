@@ -647,6 +647,17 @@ tr.active-row .select-blue {
     padding: 4px 12px;
 }
 
+.heat-thresholds {
+    margin-top: 10px;
+    padding-top: 8px;
+    border-top: 1px solid #e2e8f0;
+    font-size: 0.9rem;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 15px;
+    align-items: center;
+}
+
 .lang-switch-form {
     display: inline-flex;
     flex-wrap: wrap;
