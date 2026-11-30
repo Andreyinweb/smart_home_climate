@@ -1046,4 +1046,4 @@ class Programmer:
         await db.upsert("heating_table", [heating_data], pk_col="id", log_to_api=False)
         logger.debug(f"[{caller}] Updated heating_table thresholds: {heating_data}")
         return True
-        
+    
