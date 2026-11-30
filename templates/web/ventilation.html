@@ -1,30 +1,24 @@
 {# templates/web/ventilation.html #}
 {% extends "web/base.html" %}
 
-{# Число с d знаками или «—». sign=true добавляет знак (для дельт) #}
+{# Number with d decimals or em-dash. sign=true prepends +/- for deltas #}
 {% macro n(v, d=1, sign=false) -%}
 {%- if v is defined and v is not none -%}{{ ('%+.' ~ d ~ 'f' if sign else '%.' ~ d ~ 'f')|format(v) }}{%- else -%}—{%- endif -%}
 {%- endmacro %}
 
 {% macro tm(v) -%}{{ v if v else '—' }}{%- endmacro %}
 
-{# Строка сравнения: Пуск / Сейчас (Финиш) / Дельта #}
+{% macro src(f) -%}
+{%- if f is defined and f is not none -%}{{ 'датчик' if f else 'расчёт' }}{%- endif -%}
+{%- endmacro %}
+
+{# Comparison row: Start / Now (Finish) / Delta #}
 {% macro cmp(label, before, now, diff, cls, d=1) -%}
 <tr>
     <td>{{ label }}</td>
     <td>{{ n(before, d) }}</td>
     <td>{{ n(now, d) }}</td>
     <td class="{{ cls if cls else 'text-gray' }}">{{ n(diff, d, true) }}</td>
-</tr>
-{%- endmacro %}
-
-{# Строка начальных показателей: Улица / Подвал / Пол #}
-{% macro init(label, s, b, f, d=1) -%}
-<tr>
-    <td>{{ label }}</td>
-    <td>{{ n(s, d) }}</td>
-    <td>{{ n(b, d) }}</td>
-    <td class="text-red">{{ n(f, d) }}</td>
 </tr>
 {%- endmacro %}
 
@@ -36,7 +30,7 @@
     <h1>Проветривание</h1>
 </div>
 
-<!-- УПРАВЛЕНИЕ -->
+<!-- Controls -->
 <section class="card">
     <div class="btn-row">
         <form action="/api/ventilation/start" method="post">
@@ -52,7 +46,7 @@
     </div>
 </section>
 
-<!-- СРАВНЕНИЕ: текущий цикл или история последнего -->
+<!-- Cycle comparison: active cycle or latest completed history (climate-role sensors only) -->
 <section class="card">
     <div class="card-head">
         {% if is_history_title or (not vent_active and latest_vent_exists) %}
@@ -72,37 +66,40 @@
             </tr>
         </thead>
         <tbody>
-            {{ cmp('Подвал Т, °C',    before_basement_temp,   basement_temp,   diff_basement_temp,   diff_basement_temp_class) }}
-            {{ cmp('Подвал ОВ, %',    before_basement_humi,   basement_humi,   diff_basement_humi,   diff_basement_humi_class) }}
-            {{ cmp('Подвал АВ, г/м³', before_a_basement_humi, a_basement_humi, diff_a_basement_humi, diff_a_basement_humi_class, 2) }}
-            {{ cmp('Пол Т, °C',       before_floor_temp,      floor_temp,      diff_floor_temp,      diff_floor_temp_class) }}
-            {{ cmp('Пол ОВ, %',       before_floor_humi,      floor_humi,      diff_floor_humi,      diff_floor_humi_class) }}
-            {{ cmp('Пол АВ, г/м³',    before_a_floor_humi,    a_floor_humi,    diff_a_floor_humi,    diff_a_floor_humi_class, 2) }}
+            {% for row in vent_comparison_rows|default([]) %}
+            {{ cmp(row.label, row.before, row.now, row.diff, row.diff_class, row.decimals) }}
+            {% endfor %}
         </tbody>
     </table>
 </section>
 
-<!-- НАЧАЛЬНЫЕ ПОКАЗАТЕЛИ -->
+<!-- Initial readings (transposed: rows = climate-role sensors, cols = T, RH, AH, DP) -->
 <section class="card">
     <div class="card-head">
         <h2 class="card-title">Начальные показатели</h2>
         <span class="label">Время: <span class="text-blue">{{ tm(vent_start_time) }}</span></span>
     </div>
 
-    <table class="t vt">
+    <table class="t">
         <thead>
             <tr>
-                <th>Параметр</th>
-                <th>Улица<b>{{ 'Датчик' if before_sensor_or_calc_street else 'Расчёт' }}</b></th>
-                <th>Подвал<b>{{ 'Датчик' if before_sensor_or_calc_basement else 'Расчёт' }}</b></th>
-                <th>Пол<b>{{ 'Датчик' if before_sensor_or_calc_floor else 'Расчёт' }}</b></th>
+                <th></th>
+                <th>Т<br>°C</th>
+                <th>ОВ<br>%</th>
+                <th>АВ<br>г/м³</th>
+                <th>ТР<br>°C</th>
             </tr>
         </thead>
         <tbody>
-            {{ init('Т, °C',    before_street_temp, before_basement_temp, before_floor_temp) }}
-            {{ init('ОВ, %',    before_street_humi, before_basement_humi, before_floor_humi) }}
-            {{ init('АВ, г/м³', before_a_street_humi, before_a_basement_humi, before_a_floor_humi, 2) }}
-            {{ init('ТР, °C',   before_dp_street, before_dp_basement, before_dp_floor) }}
+            {% for s in vent_initial_rows|default([]) %}
+            <tr>
+                <td>{{ s.name }}{% if src(s.sensor_or_calc) %}<small>{{ src(s.sensor_or_calc) }}</small>{% endif %}</td>
+                <td>{{ n(s.temp) }}</td>
+                <td>{{ n(s.humi) }}</td>
+                <td>{{ n(s.a_humi, 2) }}</td>
+                <td>{{ n(s.dp) }}</td>
+            </tr>
+            {% endfor %}
         </tbody>
     </table>
 

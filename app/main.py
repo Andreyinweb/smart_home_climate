@@ -32,7 +32,11 @@ from app.routers import (
 from app.routers.sensors_router import ensure_street_sensor_sync, has_configured_sensors
 
 from app.services.ble_service import fetch_all_ble_sensors
-from app.services.climate_service import build_sensor_record, build_api_record
+from app.services.climate_service import (
+    build_sensor_record,
+    calculate_climate_metrics,
+    invalidate_climate_cache,
+)
 from app.services.header_service import refresh_header
 from app.services import weather_service
 from app.services import backup_service
@@ -42,6 +46,18 @@ from app.error_handlers import register_error_handlers
 SHUTDOWN_STOP_TIMEOUT = 10.0
 
 _FIRST_START_ALLOWED_PATHS = ("/sensors", "/api/sensors/save", "/favicon.ico")
+
+
+def _select_main_temp_sensor_id(sensors: list[dict]) -> int | None:
+    """Pick the primary indoor temperature sensor id by role (temperature -> temperature_humidity -> #2)."""
+    indoor = [s for s in sensors if int(s["id"]) >= 2]
+    chosen = (
+        next((s for s in indoor if s.get("role") == "temperature"), None)
+        or next((s for s in indoor if s.get("role") == "temperature_humidity"), None)
+        or next((s for s in indoor if int(s["id"]) == 2), None)
+        or (indoor[0] if indoor else None)
+    )
+    return int(chosen["id"]) if chosen else None
 
 
 @asynccontextmanager
@@ -81,88 +97,120 @@ async def lifespan(app: FastAPI):
     async def ble_polling_loop():
         # Wait until at least one indoor sensor (id >= 2) is configured and start data initialized.
         await app.state.sensors_ready_event.wait()
+        last_backup_date: str | None = None
 
         while True:
+            timestamp_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             try:
-                timestamp_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
                 sys_settings = await get_settings_db()
                 latest = await db.get("table_sensor_data")
                 now_id = (latest[0]["id"] + 1) if latest else 1
                 logs_service.set_current_cycle_id(now_id)
 
-                work_log.info("[Cycle] Polling BLE sensors...")
-                ble_data = await asyncio.wait_for(
-                    fetch_all_ble_sensors(sys_settings), timeout=180.0
+                active_sensors = await db.get(
+                    "name_sensor",
+                    where={"enabled": 1},
+                    order_col="sort_order",
+                    order_asc=True,
+                )
+                active_sensors.sort(
+                    key=lambda r: (int(r.get("sort_order", 0) or 0), int(r["id"]))
                 )
 
-                if ble_data:
-                    ble_data["timestamp"] = timestamp_str
+                work_log.info("[Cycle] Polling BLE sensors...")
+                ble_data = await asyncio.wait_for(
+                    fetch_all_ble_sensors(sys_settings, sensors=active_sensors),
+                    timeout=180.0,
+                )
 
-                    if ble_data.get("street_temp") is None or not ble_data.get(
-                        "sensor_or_calc_street", True
-                    ):
-                        c_temp, c_rh, c_flag = (
-                            await weather_service.get_calculated_street_climate(
-                                datetime.now().hour
-                            )
+                has_physical_sensors = any(
+                    bool(s.get("is_real", 0)) for s in active_sensors
+                )
+                street_sensor = next(
+                    (
+                        s
+                        for s in active_sensors
+                        if int(s["id"]) == 1 or s.get("role") == "street"
+                    ),
+                    None,
+                )
+                street_is_virtual = bool(
+                    street_sensor and not bool(street_sensor.get("is_real", 1))
+                )
+
+                if ble_data or not has_physical_sensors:
+                    raw_sensor_data = dict(ble_data)
+                    weather_payload = None
+
+                    if street_is_virtual:
+                        street_reading = await weather_service.get_virtual_street_reading(
+                            timestamp=timestamp_str
                         )
-                        ble_data["street_temp"] = c_temp
-                        ble_data["street_humi"] = c_rh
-                        ble_data["sensor_or_calc_street"] = c_flag
+                        if street_reading:
+                            weather_payload = street_reading.get("weather_payload")
+                            raw_sensor_data[int(street_sensor["id"])] = street_reading
 
-                    sensor_record = build_sensor_record(ble_data, sys_settings)
+                    sensor_record = await asyncio.to_thread(
+                        build_sensor_record, raw_sensor_data, timestamp_str
+                    )
                     sensor_record["id"] = now_id
                     await db.upsert("table_sensor_data", [sensor_record])
 
-                    api_record = build_api_record(sensor_record, now_id, sys_settings)
-                    await db.upsert("api_table", [api_record])
+                    invalidate_climate_cache()
+                    await asyncio.to_thread(
+                        calculate_climate_metrics,
+                        sensor_record,
+                        sys_settings,
+                        active_sensors,
+                        now_id,
+                    )
 
                     asyncio.create_task(
-                        weather_service.record_site_weather(timestamp_str, now_id)
+                        weather_service.record_site_weather(
+                            timestamp=timestamp_str,
+                            row_id=now_id,
+                            weather_payload=weather_payload,
+                        )
                     )
 
                     work_log.info(
-                        f"[Cycle] Data ID={now_id} written to table_sensor_data and api_table."
+                        f"[Cycle] Data ID={now_id} written to table_sensor_data."
                     )
 
-                    # Automatic heating control (errors propagate to the outer cycle handler).
-                    # 1. Programmer evaluation
-                    await programmer.evaluate()
-                    # 2. Start/stop threshold check
-                    await heating_ctrl.check_temperature(sensor_record["basement_temp"])
-                    # 3. Safety min/max limits
-                    await heating_ctrl.min_max_temperature(sensor_record)
-                    # 4. Refresh header cache after programmer evaluation
-                    await refresh_header()
+                    temp_id = _select_main_temp_sensor_id(active_sensors)
+                    main_temp = (
+                        sensor_record.get(f"temp_{temp_id}")
+                        if temp_id is not None
+                        else None
+                    )
+
+                    # Automatic heating control (errors propagate to the outer cycle handler;
+                    # header cache is still refreshed in finally so UI displays fresh sensor readings).
+                    try:
+                        # 1. Programmer evaluation
+                        await programmer.evaluate()
+                        # 2. Start/stop threshold check
+                        if main_temp is not None:
+                            await heating_ctrl.check_temperature(main_temp)
+                        # 3. Safety min/max limits
+                        await heating_ctrl.min_max_temperature(sensor_record)
+                    finally:
+                        # 4. Refresh header cache after sensor write / programmer evaluation
+                        await refresh_header()
                 else:
                     work_log.warning("[Cycle] No data received from BLE sensors.")
 
                 await relay_ctrl.verification_relay()
 
-                coeff_rows = await db.get(
-                    "hourly_coefficients_table",
-                    pk=int(timestamp_str[11:13]),
-                    pk_col="hour",
-                )
-                updated_at_str = coeff_rows[0].get("updated_at") if coeff_rows else None
-
-                if not updated_at_str or not updated_at_str.startswith(
-                    timestamp_str[:10]
-                ):
+                today_str = timestamp_str[:10]
+                if last_backup_date != today_str:
                     await backup_service.create_backup_async(
                         settings.db_path,
                         settings.backup,
                         max_backups=100,
                         max_daily_backups=1,
                     )
-                    if (
-                        sys_settings.mode == "BASEMENT_STREET_FLOOR"
-                        or sys_settings.mode == "BASEMENT_STREET"
-                    ):
-                        asyncio.create_task(
-                            weather_service.calibrate_hourly_coefficients()
-                        )
+                    last_backup_date = today_str
 
                 if settings.app_env.value == "PREVIOUS":
                     work_log.warning(

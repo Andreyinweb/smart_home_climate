@@ -581,6 +581,11 @@ tr.active-row .select-blue {
 .hdr-max { color: #b91c1c; font-weight: bold; }
 .hdr-heat { color: #ea580c; font-weight: bold; }
 .hdr-vent { color: #15803d; font-weight: bold; }
+.hdr-humi { padding: 1px 5px; border-radius: 3px; font-weight: bold; }
+.hdr-zone-ok { background-color: #dcfce7; color: #14532d; }
+.hdr-zone-warn { background-color: #fef3c7; color: #78350f; }
+.hdr-zone-bad { background-color: #fee2e2; color: #7f1d1d; }
+.hdr-zone-critical { background-color: #dc2626; color: #ffffff; }
 
 /* ==========================================================================
    Header cycle log states (base.html)
@@ -589,3 +594,55 @@ tr.active-row .select-blue {
 .navbar-error { background-color: #f8d7da !important; color: #721c24 !important; border-bottom: 2px solid #f5c6cb; }
 .cycle-alerts { padding: 8px 15px; margin: 0; font-size: 0.9em; list-style-type: none; }
 .cycle-alerts li { margin-bottom: 4px; }
+
+/* ==========================================================================
+   Dashboard & ventilation layout helpers (index.html, ventilation.html)
+   ========================================================================== */
+.badge-inline {
+    margin-left: 8px;
+    font-size: 0.85rem;
+}
+
+.card-submeta {
+    font-size: 0.9rem;
+    margin-top: 2px;
+}
+
+.sensor-src-tag {
+    font-size: 0.75rem;
+    font-weight: normal;
+}
+
+.status-bar {
+    margin-top: 10px;
+    padding-top: 8px;
+    border-top: 1px solid #e2e8f0;
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+
+.volts-legacy {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 12px;
+    font-size: 0.9rem;
+}
+
+.vent-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 15px;
+    align-items: center;
+}
+
+.vent-actions form {
+    margin: 0;
+}
+
+.btn-history-tag {
+    cursor: default;
+    padding: 4px 12px;
+}

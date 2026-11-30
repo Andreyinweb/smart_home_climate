@@ -8,7 +8,7 @@
     <meta http-equiv="refresh" content="{{ website_return_time }}">
     {% endif %}
     <title>{% block title %}Управление климатом{% endblock %}</title>
-    <link rel="stylesheet" href="/static/css/legacy.css?v=5">
+    <link rel="stylesheet" href="/static/css/legacy.css?v=6">
 </head>
 <body>
     {% set cycle_info = get_cycle_logs() %}
@@ -24,17 +24,21 @@
                 <a href="/graphs" class="nav-link">📈 Графики</a>
                 <a href="/gas/table" class="nav-link">📋 Таблица</a>
                 <a href="/gas" class="nav-link">📟 Газ</a>
+                <a href="/sensors" class="nav-link">📡 Датчики</a>
                 <a href="/settings" class="nav-link">⚙️ Настройки</a>
             </nav>
         </div>
         <div class="hdr-info">
             <div class="hdr-row">
                 <span>{{ hdr.time }}</span>
-                <span>Т <span class="hdr-min">{{ hdr.t_min }}</span> | <strong>{{ hdr.t_now }}</strong> | <span class="hdr-max">{{ hdr.t_max }}</span></span>
+                <span>{{ hdr.temp_sensor_name }}: <span class="hdr-min">{{ hdr.t_min }}</span> | <strong>{{ hdr.t_now }}</strong> | <span class="hdr-max">{{ hdr.t_max }}</span></span>
             </div>
             <div class="hdr-row">
-                <span>Подв {{ hdr.h_basement }}</span>
-                <span>Пол {{ hdr.h_floor }}</span>
+                <span>Ул {{ hdr.h_street }}</span>
+                <span>Влажность: {{ hdr.humi_sensor_name }}: <span class="hdr-min">{{ hdr.h_min }}</span> | <strong{% if hdr.floor_zone and hdr.floor_zone != 'none' %} class="hdr-humi hdr-zone-{{ hdr.floor_zone }}"{% endif %}>{{ hdr.h_now }}</strong> | <span class="hdr-max">{{ hdr.h_max }}</span></span>
+                {% for item in hdr.extra_humidity_sensors|default([]) %}
+                <span>{{ item.name }} {{ item.humi }}</span>
+                {% endfor %}
             </div>
             {% if hdr.heating or hdr.ventilation %}
             <div class="hdr-row">

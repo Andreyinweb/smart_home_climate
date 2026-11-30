@@ -1,3 +1,4 @@
+<!-- templates/legacy/index.html -->
 {% extends "legacy/base.html" %}
 
 {% block title %}Главная новая программа{% endblock %}
@@ -5,20 +6,18 @@
 {% block content %}
 <div class="dashboard_router-grid">
 
-    <!-- ТАБЛИЦА 1: ТЕКУЩИЕ ПОКАЗАТЕЛИ -->
+    <!-- Table 1: Current readings for all active sensors (enabled=1) -->
     <div class="card">
         <div class="card-header">
             <div>
                 <h2 class="card-title">
                     📊 Текущие показатели
                     {% if active_mode %}
-                    <span class="badge badge-green" style="font-size: 0.8rem; font-weight: normal; vertical-align: middle; margin-left: 6px;">
-                        {{ active_mode }}
-                    </span>
+                    <span class="badge badge-green badge-inline">{{ active_mode }}</span>
                     {% endif %}
                 </h2>
-                <div class="text-gray" style="font-size: 0.85rem; margin-top: 2px;">
-                    Дата: <span class="text-blue val-bold">{{ timestamp if timestamp else '—' }}</span> | ОВ пол max: <span class="text-blue val-bold">{{ "%.1f"|format(max_rh) if max_rh is defined and max_rh is not none else '0.0' }}%</span>
+                <div class="text-gray card-submeta">
+                    Дата: <span class="text-blue val-bold">{{ timestamp if timestamp else '—' }}</span> | ОВ max: <span class="text-blue val-bold">{{ "%.1f"|format(max_rh) if max_rh is defined and max_rh is not none else '0.0' }}%</span>
                 </div>
             </div>
         </div>
@@ -26,48 +25,33 @@
         <table class="table-compact">
             <thead>
                 <tr>
-                    <th>Параметр</th>
-                    <th>Улица<br>
-                        <span class="text-blue val-bold">{{ 'Датчик' if sensor_or_calc_street else 'Расчёт' }}</span>
-                    </th>
-                    <th>Подвал<br>
-                        <span class="text-blue val-bold">{{ 'Датчик' if sensor_or_calc_basement else 'Расчёт' }}</span>
-                    </th>
-                    <th>Пол<br>
-                        <span class="text-blue val-bold">{{ 'Датчик' if sensor_or_calc_floor else 'Расчёт' }}</span>
-                    </th>
+                    <th>Датчик</th>
+                    <th>Т (°C)</th>
+                    <th>ОВ (%)</th>
+                    <th>АВ (г/м³)</th>
+                    <th>ТР (°C)</th>
                 </tr>
             </thead>
             <tbody>
+                {% for s in sensor_rows|default([]) %}
                 <tr>
-                    <td class="val-bold">Т (°C)</td>
-                    <td>{{ "%.1f"|format(street_temp) if street_temp is defined and street_temp is not none else '—' }}</td>
-                    <td>{{ "%.1f"|format(basement_temp) if basement_temp is defined and basement_temp is not none else '—' }}</td>
-                    <td>{{ "%.1f"|format(floor_temp) if floor_temp is defined and floor_temp is not none else '—' }}</td>
+                    <td class="val-bold">
+                        {{ s.name }}
+                        {% if s.sensor_or_calc is not none %}
+                        <span class="text-blue sensor-src-tag">({{ 'Датчик' if s.sensor_or_calc else 'Расчёт' }})</span>
+                        {% endif %}
+                    </td>
+                    <td>{{ "%.1f"|format(s.temp) if s.temp is not none else '—' }}</td>
+                    <td>{{ "%.1f"|format(s.humi) if s.humi is not none else '—' }}</td>
+                    <td>{{ "%.2f"|format(s.a_humi) if s.a_humi is not none else '—' }}</td>
+                    <td>{{ "%.1f"|format(s.dp) if s.dp is not none else '—' }}</td>
                 </tr>
-                <tr>
-                    <td class="val-bold">ОВ (%)</td>
-                    <td>{{ "%.1f"|format(street_humi) if street_humi is defined and street_humi is not none else '—' }}</td>
-                    <td>{{ "%.1f"|format(basement_humi) if basement_humi is defined and basement_humi is not none else '—' }}</td>
-                    <td class="text-red">{{ "%.1f"|format(floor_humi) if floor_humi is defined and floor_humi is not none else '—' }}</td>
-                </tr>
-                <tr>
-                    <td class="val-bold">АВ (г/м³)</td>
-                    <td>{{ "%.2f"|format(a_street_humi) if a_street_humi is defined and a_street_humi is not none else '—' }}</td>
-                    <td>{{ "%.2f"|format(a_basement_humi) if a_basement_humi is defined and a_basement_humi is not none else '—' }}</td>
-                    <td class="text-red">{{ "%.2f"|format(a_floor_humi) if a_floor_humi is defined and a_floor_humi is not none else '—' }}</td>
-                </tr>
-                <tr>
-                    <td class="val-bold">ТР (°C)</td>
-                    <td>{{ "%.1f"|format(dp_street) if dp_street is defined and dp_street is not none else '—' }}</td>
-                    <td>{{ "%.1f"|format(dp_basement) if dp_basement is defined and dp_basement is not none else '—' }}</td>
-                    <td class="text-red">{{ "%.1f"|format(dp_floor) if dp_floor is defined and dp_floor is not none else '—' }}</td>
-                </tr>
+                {% endfor %}
             </tbody>
         </table>
 
-        <!-- Статус работы систем -->
-        <div style="margin-top: 10px; padding-top: 8px; border-top: 1px solid #e2e8f0; font-size: 0.9rem; display: flex; flex-wrap: wrap; gap: 10px; align-items: center;">
+        <!-- System calculation summary -->
+        <div class="status-bar">
             <div>
                 <strong>Проветривание:</strong> {{ "%.2f"|format(humidity_difference) if humidity_difference is defined and humidity_difference is not none else '0.00' }} г/м³
                 <span class="badge {{ vent_class if vent_class else 'badge-gray' }}">{{ msg_vent_status if msg_vent_status else 'НЕТ' }} — {{ vent_reason if vent_reason else '' }}</span>
@@ -79,7 +63,7 @@
         </div>
     </div>
 
-    <!-- ТАБЛИЦА 2: РАСЧЕТНЫЕ ДАННЫЕ (ПРОВЕТРИВАНИЕ) -->
+    <!-- Table 2: Ventilation forecast (climate-role sensors only) -->
     <div class="card {{ vent_display_class if vent_display_class else '' }}">
         <div class="card-header">
             <h2 class="card-title">💨 Проветривание</h2>
@@ -87,36 +71,26 @@
         <table class="table-compact">
             <thead>
                 <tr>
-                    <th>Параметр</th>
-                    <th>Улица</th>
-                    <th>Подвал</th>
-                    <th>Пол</th>
+                    <th>Датчик</th>
+                    <th>Т (°C)</th>
+                    <th>ОВ (%)</th>
+                    <th>АВ (г/м³)</th>
                 </tr>
             </thead>
             <tbody>
+                {% for s in vent_forecast_rows|default([]) %}
                 <tr>
-                    <td class="val-bold">Т (°C)</td>
-                    <td>{{ "%.1f"|format(street_temp) if street_temp is defined and street_temp is not none else '—' }}</td>
-                    <td>{{ "%.1f"|format(basement_temp) if basement_temp is defined and basement_temp is not none else '—' }}</td>
-                    <td class="text-blue">{{ "%.1f"|format(floor_temp) if floor_temp is defined and floor_temp is not none else '—' }}</td>
+                    <td class="val-bold">{{ s.name }}</td>
+                    <td>{{ "%.1f"|format(s.temp) if s.temp is not none else '—' }}</td>
+                    <td class="text-gray">{{ "%.1f"|format(s.humi) if s.humi is not none else '—' }}</td>
+                    <td class="text-gray">{{ "%.2f"|format(s.a_humi) if s.a_humi is not none else '—' }}</td>
                 </tr>
-                <tr>
-                    <td class="val-bold">ОВ (%)</td>
-                    <td>{{ "%.1f"|format(street_humi) if street_humi is defined and street_humi is not none else '—' }}</td>
-                    <td class="text-gray">{{ "%.1f"|format(sim_basement_humi) if sim_basement_humi is defined and sim_basement_humi is not none else '—' }}</td>
-                    <td class="text-red">{{ "%.1f"|format(sim_floor_humi) if sim_floor_humi is defined and sim_floor_humi is not none else '—' }}</td>
-                </tr>
-                <tr>
-                    <td class="val-bold">АВ (г/м³)</td>
-                    <td>{{ "%.2f"|format(a_street_humi) if a_street_humi is defined and a_street_humi is not none else '—' }}</td>
-                    <td class="text-gray">{{ "%.2f"|format(sim_a_basement_humi) if sim_a_basement_humi is defined and sim_a_basement_humi is not none else '—' }}</td>
-                    <td class="text-gray">{{ "%.2f"|format(sim_a_basement_humi) if sim_a_basement_humi is defined and sim_a_basement_humi is not none else '—' }}</td>
-                </tr>
+                {% endfor %}
             </tbody>
         </table>
     </div>
 
-    <!-- ТАБЛИЦА 3: РАСЧЕТНЫЕ ДАННЫЕ (ОТОПЛЕНИЕ) -->
+    <!-- Table 3: Heating forecast (climate-role sensors only) -->
     <div class="card {{ heat_display_class if heat_display_class else '' }}">
         <div class="card-header">
             <h2 class="card-title">🔥 Отопление</h2>
@@ -124,48 +98,41 @@
         <table class="table-compact">
             <thead>
                 <tr>
-                    <th>Параметр</th>
-                    <th>Улица</th>
-                    <th>Подвал</th>
-                    <th>Пол</th>
+                    <th>Датчик</th>
+                    <th>Т (°C)</th>
+                    <th>ОВ (%)</th>
+                    <th>АВ (г/м³)</th>
                 </tr>
             </thead>
             <tbody>
+                {% for s in heat_forecast_rows|default([]) %}
                 <tr>
-                    <td class="val-bold">Т (°C)</td>
-                    <td>{{ "%.1f"|format(street_temp) if street_temp is defined and street_temp is not none else '—' }}</td>
-                    <td class="text-amber">{{ "%.1f"|format(basement_temp_heated) if basement_temp_heated is defined and basement_temp_heated is not none else '—' }}</td>
-                    <td class="text-amber">{{ "%.1f"|format(floor_temp_heated) if floor_temp_heated is defined and floor_temp_heated is not none else '—' }}</td>
+                    <td class="val-bold">{{ s.name }}</td>
+                    <td class="text-amber">{{ "%.1f"|format(s.temp) if s.temp is not none else '—' }}</td>
+                    <td class="text-green">{{ "%.1f"|format(s.humi) if s.humi is not none else '—' }}</td>
+                    <td class="text-gray">{{ "%.2f"|format(s.a_humi) if s.a_humi is not none else '—' }}</td>
                 </tr>
-                <tr>
-                    <td class="val-bold">ОВ (%)</td>
-                    <td>{{ "%.1f"|format(street_humi) if street_humi is defined and street_humi is not none else '—' }}</td>
-                    <td class="text-gray">{{ "%.1f"|format(basement_humi_heated) if basement_humi_heated is defined and basement_humi_heated is not none else '—' }}</td>
-                    <td class="text-green">{{ "%.1f"|format(floor_humi_heated) if floor_humi_heated is defined and floor_humi_heated is not none else '—' }}</td>
-                </tr>
-                <tr>
-                    <td class="val-bold">АВ (г/м³)</td>
-                    <td>{{ "%.2f"|format(a_street_humi) if a_street_humi is defined and a_street_humi is not none else '—' }}</td>
-                    <td class="text-gray">{{ "%.2f"|format(a_basement_humi_heated) if a_basement_humi_heated is defined and a_basement_humi_heated is not none else '—' }}</td>
-                    <td class="text-gray">{{ "%.2f"|format(a_floor_humi_heated) if a_floor_humi_heated is defined and a_floor_humi_heated is not none else '—' }}</td>
-                </tr>
+                {% endfor %}
             </tbody>
         </table>
     </div>
 
-    <!-- ЗАРЯДЫ БАТАРЕЙ -->
+    <!-- Battery voltages for physical sensors -->
+    {% if battery_sensors %}
     <div class="card">
-        <div style="display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; font-size: 0.85rem;">
-            <span class="badge badge-green">🔋 Батарея Улица: {{ "%.3f"|format(street_voltage) if street_voltage is defined and street_voltage is not none else '0.000' }} В</span>
-            <span class="badge badge-amber">🔋 Батарея Подвал: {{ "%.3f"|format(basement_voltage) if basement_voltage is defined and basement_voltage is not none else '0.000' }} В</span>
-            <span class="badge badge-gray">🔋 Батарея Пол: {{ "%.3f"|format(floor_voltage) if floor_voltage is defined and floor_voltage is not none else '0.000' }} В</span>
+        <div class="volts-legacy">
+            {% for s in battery_sensors %}
+            <span class="badge badge-gray">🔋 {{ s.name }}: {{ "%.3f"|format(s.voltage) if s.voltage is not none else '0.000' }} В</span>
+            {% endfor %}
         </div>
     </div>
+    {% endif %}
+
     {% if app_env is defined and app_env in ["DEVELOPMENT", "STAGING", "PREVIOUS"] %}
-    <div class="card"></div>
+    <div class="card">
         <a href="/debug/work-log" class="nav-link">📝 Work Log</a>
         <a href="/debug/api-log" class="nav-link">🌐 API Log</a>
-    <div class="card"></div>
+    </div>
     {% endif %}
 </div>
 {% endblock %}

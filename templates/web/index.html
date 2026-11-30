@@ -1,12 +1,12 @@
 {# templates/web/index.html #}
 {% extends "web/base.html" %}
 
-{# Число с d знаками или «—», если значения нет #}
+{# Format number with d decimals or em-dash when missing #}
 {% macro n(v, d=1) -%}
 {%- if v is defined and v is not none -%}{{ ('%.' ~ d ~ 'f')|format(v) }}{%- else -%}—{%- endif -%}
 {%- endmacro %}
 
-{# Подпись источника: датчик / расчёт / пусто, если флага нет #}
+{# Source label: sensor vs calculated, or empty when flag is None #}
 {% macro src(f) -%}
 {%- if f is defined and f is not none -%}{{ 'датчик' if f else 'расчёт' }}{%- endif -%}
 {%- endmacro %}
@@ -15,7 +15,7 @@
 <thead><tr><th></th><th>Темп.<br>°C</th><th>Отн. вл.<br>%</th><th>Абс. вл.<br>г/м³</th><th>Т. росы<br>°C</th></tr></thead>
 {%- endmacro %}
 
-{% macro row(label, sub, t, rh, ah, dp) -%}
+{% macro row(label, sub, t, rh, ah, dp=none) -%}
 <tr><td>{{ label }}{% if sub %}<small>{{ sub }}</small>{% endif %}</td><td>{{ n(t) }}</td><td>{{ n(rh) }}</td><td>{{ n(ah, 2) }}</td><td>{{ n(dp) }}</td></tr>
 {%- endmacro %}
 
@@ -28,23 +28,23 @@
     <span class="label">{{ timestamp if timestamp else '—' }}</span>
 </div>
 
-<!-- ДАТЧИКИ -->
+<!-- All active sensors (enabled=1) -->
 <section class="card">
     <div class="card-title"></div>
     <table class="t">
         {{ thead() }}
         <tbody>
-            {{ row('Улица',  src(sensor_or_calc_street),   street_temp,   street_humi,   a_street_humi,   dp_street) }}
-            {{ row('Подвал', src(sensor_or_calc_basement), basement_temp, basement_humi, a_basement_humi, dp_basement) }}
-            {{ row('Пол',    src(sensor_or_calc_floor),    floor_temp,    floor_humi,    a_floor_humi,    dp_floor) }}
+            {% for s in sensor_rows|default([]) %}
+            {{ row(s.name, src(s.sensor_or_calc), s.temp, s.humi, s.a_humi, s.dp) }}
+            {% endfor %}
         </tbody>
     </table>
     {% if max_rh is defined and max_rh is not none %}
-    <div class="label note">Максимальная относительная влажность пола: {{ n(max_rh) }}%</div>
+    <div class="label note">Максимальная относительная влажность: {{ n(max_rh) }}%</div>
     {% endif %}
 </section>
 
-<!-- РАСЧЁТ (рекомендация, не фактический статус) -->
+<!-- Calculation recommendations (not live device states) -->
 <div class="duo">
     <section class="card">
         <div class="label">ПРОВЕТРИВАНИЕ расчёт</div>
@@ -73,45 +73,47 @@
     </section>
 </div>
 
-<!-- ПРОГНОЗ ПОСЛЕ ПРОВЕТРИВАНИЯ (показывается, если расчёт рекомендует проветривание) -->
-{% if vent_status %}
+<!-- Ventilation forecast (climate-role sensors only, excludes monitor) -->
+{% if vent_status and vent_forecast_rows %}
 <section class="card">
     <div class="card-title">Прогноз после проветривания</div>
     <table class="t">
         {{ thead() }}
         <tbody>
-            {{ row('Улица',  '', street_temp,   street_humi,     a_street_humi) }}
-            {{ row('Подвал', '', basement_temp, sim_basement_humi, sim_a_basement_humi) }}
-            {{ row('Пол',    '', floor_temp,    sim_floor_humi,    sim_a_basement_humi) }}
+            {% for s in vent_forecast_rows %}
+            {{ row(s.name, '', s.temp, s.humi, s.a_humi) }}
+            {% endfor %}
         </tbody>
     </table>
 </section>
 {% endif %}
 
-<!-- ПРОГНОЗ ПОСЛЕ ОТОПЛЕНИЯ (показывается, если расчёт рекомендует отопление) -->
-{% if heat_status %}
+<!-- Heating forecast (climate-role sensors only, excludes monitor) -->
+{% if heat_status and heat_forecast_rows %}
 <section class="card">
     <div class="card-title">Прогноз после отопления</div>
     <table class="t">
         {{ thead() }}
         <tbody>
-            {{ row('Улица',  '', street_temp,          street_humi,          a_street_humi) }}
-            {{ row('Подвал', '', basement_temp_heated, basement_humi_heated, a_basement_humi_heated) }}
-            {{ row('Пол',    '', floor_temp_heated,    floor_humi_heated,    a_floor_humi_heated) }}
+            {% for s in heat_forecast_rows %}
+            {{ row(s.name, '', s.temp, s.humi, s.a_humi) }}
+            {% endfor %}
         </tbody>
     </table>
 </section>
 {% endif %}
 
-<!-- БАТАРЕИ -->
+<!-- Physical sensor battery voltages -->
+{% if battery_sensors %}
 <section class="card">
     <div class="label">Напряжение батарей.</div>
     <div class="volts">
-        <span>Улица: <b>{{ n(street_voltage, 3) }} В</b></span>
-        <span>Подвал: <b>{{ n(basement_voltage, 3) }} В</b></span>
-        <span>Пол: <b>{{ n(floor_voltage, 3) }} В</b></span>
+        {% for s in battery_sensors %}
+        <span>{{ s.name }}: <b>{{ n(s.voltage, 3) }} В</b></span>
+        {% endfor %}
     </div>
 </section>
+{% endif %}
 
 {% if app_env is defined and app_env in ["DEVELOPMENT", "STAGING", "PREVIOUS"] %}
 <section class="card debug-links">

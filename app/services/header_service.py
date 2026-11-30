@@ -2,7 +2,7 @@
 
 import logging
 from datetime import datetime
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from app.db import crud as db
 
@@ -13,7 +13,7 @@ _WEEKDAYS = ("Mo", "Tu", "We", "Th", "Fr", "Sa", "Su")
 
 
 def _fmt_time(timestamp: Any) -> str:
-    """'2026-11-13 01:40:33' -> 'Fr 01:40:33'. При ошибке разбора — только время или «—»."""
+    """Format '2026-11-13 01:40:33' -> 'Fr 01:40:33', falling back to time or em-dash."""
     if not timestamp:
         return _EMPTY
     text = str(timestamp)
@@ -24,16 +24,24 @@ def _fmt_time(timestamp: Any) -> str:
         return text[11:19] or _EMPTY
 
 
-# Кэш шапки. Значения хранятся уже готовыми строками, шаблон ничего не форматирует.
-# floor_zone: "ok" | "warn" | "bad" | "critical" | "none" (нет данных или порогов).
+# Header cache stores pre-formatted strings so templates perform minimal logic.
+# floor_zone: "ok" | "warn" | "bad" | "critical" | "none" (missing data or thresholds).
 _header: Dict[str, Any] = {
     "time": _EMPTY,
+    "temp_sensor_id": None,
+    "temp_sensor_name": _EMPTY,
     "t_min": _EMPTY,
     "t_now": _EMPTY,
     "t_max": _EMPTY,
     "h_street": _EMPTY,
-    "h_basement": _EMPTY,
-    "h_floor": _EMPTY,
+    "humi_sensor_id": None,
+    "humi_sensor_name": _EMPTY,
+    "h_min": _EMPTY,
+    "h_now": _EMPTY,
+    "h_max": _EMPTY,
+    "humidity_sensors": [],
+    "extra_humidity_sensors": [],
+    "h_primary": _EMPTY,
     "floor_zone": "none",
     "heating": False,
     "ventilation": False,
@@ -41,7 +49,7 @@ _header: Dict[str, Any] = {
 
 
 def _fmt(value: Any, suffix: str = "") -> str:
-    """Число с одним знаком после запятой или «—», если значения нет."""
+    """Format numeric value with one decimal place or return em-dash."""
     if value is None:
         return _EMPTY
     try:
@@ -51,7 +59,7 @@ def _fmt(value: Any, suffix: str = "") -> str:
 
 
 def _to_float(value: Any) -> Optional[float]:
-    """Число или None, если значения нет или оно не число."""
+    """Convert value to float or return None if missing/non-numeric."""
     if value is None:
         return None
     try:
@@ -60,16 +68,16 @@ def _to_float(value: Any) -> Optional[float]:
         return None
 
 
-def _floor_zone(
+def _humidity_zone(
     humidity: Any, minimum: Any, target: Any, dangerous: Any
 ) -> str:
-    """Зона влажности пола по порогам из настроек.
-
-    ok       — ниже minimum_humidity
-    warn     — от minimum_humidity до target_rh
-    bad      — от target_rh до dangerous_humidity включительно
-    critical — выше dangerous_humidity
-    none     — нет влажности или порогов
+    """
+    Determine humidity zone from system thresholds:
+    - ok: below minimum_humidity
+    - warn: [minimum_humidity, target_rh)
+    - bad: [target_rh, dangerous_humidity]
+    - critical: above dangerous_humidity
+    - none: missing humidity or thresholds
     """
     h = _to_float(humidity)
     t_min = _to_float(minimum)
@@ -87,21 +95,38 @@ def _floor_zone(
 
 
 async def _latest(table: str) -> Dict[str, Any]:
-    """Последняя запись таблицы или пустой словарь (ошибки не пробрасываются)."""
+    """Return latest row from table or empty dict (swallows read errors)."""
     try:
         rows = await db.get(
             table, order_col="id", order_asc=False, limit=1, log_to_api=False
         )
         return dict(rows[0]) if rows else {}
     except Exception as e:
-        work_log.debug(f"[Шапка] Не удалось прочитать {table}: {e}")
+        work_log.debug(f"[Header] Failed to read {table}: {e}")
         return {}
 
 
-async def _humidity_limits() -> Dict[str, Any]:
-    """Пороги влажности из настроек. При ошибке — пустые значения (зона «none»)."""
+async def _active_sensors() -> List[Dict[str, Any]]:
+    """Return enabled sensors from name_sensor sorted by (sort_order, id)."""
     try:
-        # Импорт внутри функции, чтобы не получить циклический импорт при старте.
+        rows = await db.get(
+            "name_sensor",
+            where={"enabled": 1},
+            order_col="sort_order",
+            order_asc=True,
+            log_to_api=False,
+        )
+        rows.sort(key=lambda r: (int(r.get("sort_order", 0) or 0), int(r["id"])))
+        return [dict(r) for r in rows]
+    except Exception as e:
+        work_log.debug(f"[Header] Failed to read name_sensor: {e}")
+        return []
+
+
+async def _humidity_limits() -> Dict[str, Any]:
+    """Read humidity thresholds from settings. Returns None values on failure."""
+    try:
+        # Local import prevents circular import during startup.
         from app.core.db_settings import get_settings_db
 
         sys_settings = await get_settings_db()
@@ -111,34 +136,118 @@ async def _humidity_limits() -> Dict[str, Any]:
             "dangerous": getattr(sys_settings, "dangerous_humidity", None),
         }
     except Exception as e:
-        work_log.debug(f"[Шапка] Не удалось прочитать пороги влажности: {e}")
+        work_log.debug(f"[Header] Failed to read humidity limits: {e}")
         return {"minimum": None, "target": None, "dangerous": None}
 
 
+def _pick_header_sensors(
+    sensors: List[Dict[str, Any]],
+) -> tuple[
+    Optional[Dict[str, Any]],
+    Optional[Dict[str, Any]],
+    Optional[Dict[str, Any]],
+    List[Dict[str, Any]],
+]:
+    """
+    Select street sensor, temperature-role sensor, primary humidity-role sensor,
+    and list of humidity-role indoor sensors for header display.
+    """
+    street_sensor = next(
+        (s for s in sensors if int(s["id"]) == 1 or s.get("role") == "street"),
+        None,
+    )
+    indoor = [s for s in sensors if int(s["id"]) >= 2]
+
+    temp_sensor = (
+        next((s for s in indoor if s.get("role") == "temperature"), None)
+        or next((s for s in indoor if s.get("role") == "temperature_humidity"), None)
+        or next((s for s in indoor if int(s["id"]) == 2), None)
+        or (indoor[0] if indoor else None)
+    )
+
+    primary_humi_sensor = (
+        next((s for s in indoor if s.get("role") == "humidity"), None)
+        or next((s for s in indoor if s.get("role") == "temperature_humidity"), None)
+        or temp_sensor
+    )
+
+    humidity_sensors = [
+        s
+        for s in indoor
+        if s.get("role") in ("humidity", "temperature_humidity")
+    ]
+    if not humidity_sensors and primary_humi_sensor is not None:
+        humidity_sensors = [primary_humi_sensor]
+
+    return street_sensor, temp_sensor, primary_humi_sensor, humidity_sensors
+
+
 async def refresh_header() -> None:
-    """Перечитывает БД и обновляет кэш шапки. Исключений не бросает."""
-    sensor = await _latest("table_sensor_data")
+    """Reload DB state and refresh the header cache without raising exceptions."""
+    sensor_row = await _latest("table_sensor_data")
     heat = await _latest("heating_table")
     vent = await _latest("ventilation_table")
     limits = await _humidity_limits()
+    sensors = await _active_sensors()
 
-    timestamp = sensor.get("timestamp")
-    floor_humi = sensor.get("floor_humi")
+    street_sensor, temp_sensor, primary_humi_sensor, humi_list = _pick_header_sensors(
+        sensors
+    )
+
+    street_id = int(street_sensor["id"]) if street_sensor else 1
+    temp_id = int(temp_sensor["id"]) if temp_sensor else None
+    temp_name = str(temp_sensor.get("name")) if temp_sensor else _EMPTY
+    primary_humi_id = int(primary_humi_sensor["id"]) if primary_humi_sensor else None
+    humi_name = str(primary_humi_sensor.get("name")) if primary_humi_sensor else _EMPTY
+
+    t_now_raw = sensor_row.get(f"temp_{temp_id}") if temp_id is not None else None
+    h_street_raw = sensor_row.get(f"humi_{street_id}")
+    primary_humi_raw = (
+        sensor_row.get(f"humi_{primary_humi_id}")
+        if primary_humi_id is not None
+        else None
+    )
+    primary_zone = _humidity_zone(
+        primary_humi_raw,
+        limits["minimum"],
+        limits["target"],
+        limits["dangerous"],
+    )
+
+    header_humidity_items: List[Dict[str, Any]] = []
+    extra_humidity_items: List[Dict[str, Any]] = []
+    for item in humi_list:
+        sid = int(item["id"])
+        raw_h = sensor_row.get(f"humi_{sid}")
+        is_primary = primary_humi_id is not None and sid == primary_humi_id
+        entry = {
+            "id": sid,
+            "name": str(item.get("name") or f"#{sid}"),
+            "humi": _fmt(raw_h, "%"),
+            "zone": primary_zone if is_primary else "none",
+        }
+        header_humidity_items.append(entry)
+        if not is_primary:
+            extra_humidity_items.append(entry)
+
     _header.update(
         {
-            "time": _fmt_time(timestamp),
+            "time": _fmt_time(sensor_row.get("timestamp")),
+            "temp_sensor_id": temp_id,
+            "temp_sensor_name": temp_name,
             "t_min": _fmt(heat.get("temperature_start")),
-            "t_now": _fmt(sensor.get("basement_temp")),
+            "t_now": _fmt(t_now_raw),
             "t_max": _fmt(heat.get("temperature_stop")),
-            "h_street": _fmt(sensor.get("street_humi"), "%"),
-            "h_basement": _fmt(sensor.get("basement_humi"), "%"),
-            "h_floor": _fmt(floor_humi, "%"),
-            "floor_zone": _floor_zone(
-                floor_humi,
-                limits["minimum"],
-                limits["target"],
-                limits["dangerous"],
-            ),
+            "h_street": _fmt(h_street_raw, "%"),
+            "humi_sensor_id": primary_humi_id,
+            "humi_sensor_name": humi_name,
+            "h_min": _fmt(heat.get("humidity_min")),
+            "h_now": _fmt(primary_humi_raw),
+            "h_max": _fmt(heat.get("humidity_max")),
+            "humidity_sensors": header_humidity_items,
+            "extra_humidity_sensors": extra_humidity_items,
+            "h_primary": _fmt(primary_humi_raw, "%"),
+            "floor_zone": primary_zone,
             "heating": bool(heat.get("status_heating")),
             "ventilation": bool(vent.get("status_ventilation")),
         }
@@ -146,5 +255,5 @@ async def refresh_header() -> None:
 
 
 def get_header_info() -> Dict[str, Any]:
-    """Синхронно отдаёт кэш шапки в шаблон (регистрируется в Jinja globals)."""
+    """Synchronously return a copy of the cached header data (registered as a Jinja global)."""
     return dict(_header)
