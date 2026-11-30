@@ -207,6 +207,8 @@ table.t.vt td{font-variant-numeric:tabular-nums}
 .inp:focus{outline:none;border-color:var(--accent)}
 .inp:disabled{cursor:not-allowed}
 .sel-mode{width:auto}
+.check-field{display:flex;align-items:center;gap:.5rem;font-size:.8125rem;cursor:pointer}
+.check-field input{width:1.125rem;height:1.125rem;accent-color:var(--accent);cursor:pointer}
 .disabled-block{opacity:.45}
 
 .day-head{margin:.375rem 0 .125rem}

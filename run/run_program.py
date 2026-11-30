@@ -158,9 +158,6 @@ SETTINGS_TABLE = [
     # Time when the settings were saved.
     # Час збереження налаштувань.
     "timestamp TEXT",
-    # Operating mode of the system.
-    # Режим роботи системи.
-    "mode TEXT",
     # Sensor polling interval, seconds.
     # Інтервал опитування датчиків, секунди.
     "interval_seconds INTEGER",
@@ -492,6 +489,9 @@ HEATING_TABLE = [
     # Row id.
     # Ідентифікатор рядка.
     "id INTEGER PRIMARY KEY",
+    # Sensor name id.
+    # Ідентифікатор назви датчика.
+    "name_id INTEGER",
     # Date and time when the current program cycle ends.
     # Дата й час завершення поточного циклу програми.
     "period_end TEXT",
@@ -530,6 +530,9 @@ PROGRAMMER_CONST_TABLE = [
     # Row id.
     # Ідентифікатор рядка.
     "id INTEGER PRIMARY KEY",
+    # Sensor name id.
+    # Ідентифікатор назви датчика.
+    "name_id INTEGER",
     # Minimum temperature, °C.
     # Мінімальна температура, °C.
     "const_min REAL",
@@ -547,6 +550,9 @@ PROGRAMMER_TEMPORARILY_TABLE = [
     # Row id.
     # Ідентифікатор рядка.
     "id INTEGER PRIMARY KEY",
+    # Sensor name id.
+    # Ідентифікатор назви датчика.
+    "name_id INTEGER",
     # Temporary temperature, °C.
     # Тимчасова температура, °C.
     "temporarily REAL",
@@ -570,6 +576,9 @@ PROGRAMMER_WEEK_TABLE = [
     # Row id (program number).
     # Ідентифікатор рядка (номер програми).
     "id INTEGER PRIMARY KEY",
+    # Sensor name id.
+    # Ідентифікатор назви датчика.
+    "name_id INTEGER",
     # Schedule mode: day, weekdays, weekdays_weekend or week.
     # Режим розкладу: day, weekdays, weekdays_weekend або week.
     "week_mode TEXT",
@@ -593,6 +602,9 @@ PROGRAMMER_HUMIDITY_CONST_TABLE = [
     # Row id.
     # Ідентифікатор рядка.
     "id INTEGER PRIMARY KEY",
+    # Sensor name id.
+    # Ідентифікатор назви датчика.
+    "name_id INTEGER",
     # Minimum relative humidity, %.
     # Мінімальна відносна вологість, %.
     "humidity_min REAL",

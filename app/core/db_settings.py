@@ -1,19 +1,16 @@
 # app/core/db_settings.py
 
 """
-Доступ к системным настройкам в БД (settings_table) через app/db/crud.py.
+Access to system settings in the database (settings_table) via app/db/crud.py.
 
-Замена функций get_settings_db / update_settings из app/db/repository.py.
+Public interface:
+- get_settings_db(log_to_api=False) -> Optional[SystemSettings]: Read settings (id=1).
+- update_settings(update_dto, settings_id=1, log_to_api=False) -> Optional[SystemSettings]: Partially update settings.
 
-Публичный интерфейс:
-- get_settings_db(log_to_api=False) -> Optional[SystemSettings]: Чтение настроек (id=1).
-- update_settings(update_dto, settings_id=1, log_to_api=False) -> Optional[SystemSettings]: Частичное обновление настроек.
-
-Отличия от repository.py:
-- Если записи нет, функции возвращают None (раньше SystemSettings() без аргументов
-  падал с ValidationError, так как у большинства полей нет значений по умолчанию).
-- В update_settings данные валидируются ДО записи в БД: некорректное значение
-  (например, явный None) не попадёт в таблицу, ValidationError пробрасывается вызывающему.
+Behavior notes:
+- If the settings row does not exist, functions return None.
+- In update_settings, all fields are validated via SystemSettings BEFORE writing to the DB;
+  invalid data raises pydantic.ValidationError and nothing is written.
 """
 
 import logging
@@ -28,7 +25,7 @@ api_log = logging.getLogger("api_app.db_settings")
 
 
 def _logger(log_to_api: bool) -> logging.Logger:
-    """Возвращает api_log (True) или work_log (False)."""
+    """Return api_log (True) or work_log (False)."""
     return api_log if log_to_api else work_log
 
 
@@ -36,19 +33,19 @@ async def _read_settings(
     settings_id: int, log_to_api: bool
 ) -> Optional[SystemSettings]:
     """
-    Читает запись настроек по id и валидирует её через SystemSettings.
+    Read a settings row by id and validate all fields through SystemSettings.
 
-    :param settings_id: Идентификатор записи настроек.
-    :param log_to_api: Использовать api_log (True) или work_log (False).
-    :return: Объект SystemSettings или None, если записи нет.
-    :raises pydantic.ValidationError: Если запись в БД не проходит валидацию (например, есть NULL).
+    :param settings_id: Settings row identifier.
+    :param log_to_api: Use api_log (True) or work_log (False).
+    :return: SystemSettings instance, or None if the row does not exist.
+    :raises pydantic.ValidationError: If any field in the DB row fails validation.
     """
     rows = await crud.get(
         "settings_table", pk=settings_id, pk_col="id", log_to_api=log_to_api
     )
     if not rows:
         _logger(log_to_api).warning(
-            f"Запись настроек id={settings_id} в 'settings_table' не найдена."
+            f"Settings record id={settings_id} not found in 'settings_table'."
         )
         return None
     return SystemSettings.model_validate(rows[0])
@@ -56,11 +53,11 @@ async def _read_settings(
 
 async def get_settings_db(log_to_api: bool = False) -> Optional[SystemSettings]:
     """
-    Получает системные настройки (запись id=1) из базы данных.
+    Fetch system settings (record id=1) from the database and validate all fields.
 
-    :param log_to_api: Использовать api_log (True) или work_log (False).
-    :return: Объект SystemSettings или None, если записи нет.
-    :raises pydantic.ValidationError: Если запись в БД некорректна.
+    :param log_to_api: Use api_log (True) or work_log (False).
+    :return: SystemSettings instance, or None if missing.
+    :raises pydantic.ValidationError: If the DB record fails validation.
     """
     return await _read_settings(1, log_to_api)
 
@@ -71,23 +68,24 @@ async def update_settings(
     log_to_api: bool = False,
 ) -> Optional[SystemSettings]:
     """
-    Частично обновляет системные настройки: меняются только явно переданные поля DTO.
+    Partially update system settings: only fields explicitly set in update_dto are changed.
 
-    Порядок: чтение текущей записи, наложение изменений, обновление timestamp,
-    валидация, запись (upsert). Если DTO пустой, запись в БД не выполняется.
+    Flow: read current record, apply changes, update timestamp, validate all fields
+    through SystemSettings, and upsert into settings_table. If update_dto has no set
+    fields, no database write is performed.
 
-    :param update_dto: DTO с изменяемыми полями.
-    :param settings_id: Идентификатор записи настроек (по умолчанию 1).
-    :param log_to_api: Использовать api_log (True) или work_log (False).
-    :return: Обновлённый SystemSettings; текущий, если изменений нет; None, если записи нет.
-    :raises pydantic.ValidationError: Если итоговые данные некорректны (в БД ничего не пишется).
+    :param update_dto: DTO containing fields to update.
+    :param settings_id: Settings row identifier (defaults to 1).
+    :param log_to_api: Use api_log (True) or work_log (False).
+    :return: Updated SystemSettings, current SystemSettings if unchanged, or None if missing.
+    :raises pydantic.ValidationError: If resulting data is invalid (nothing is written to DB).
     """
     logger = _logger(log_to_api)
 
     current = await _read_settings(settings_id, log_to_api)
     if current is None:
         logger.error(
-            f"Обновление настроек невозможно: запись id={settings_id} отсутствует."
+            f"Cannot update settings: record id={settings_id} does not exist."
         )
         return None
 
@@ -105,5 +103,5 @@ async def update_settings(
     await crud.upsert(
         "settings_table", [updated.model_dump()], pk_col="id", log_to_api=log_to_api
     )
-    logger.debug(f"Настройки id={settings_id} обновлены: {sorted(changes)}.")
+    logger.debug(f"Settings id={settings_id} updated: {sorted(changes)}.")
     return updated

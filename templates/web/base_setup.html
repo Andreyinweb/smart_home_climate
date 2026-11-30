@@ -1,0 +1,21 @@
+{# templates/web/base_setup.html #}
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="color-scheme" content="dark light">
+    <title>{% block title %}Настройка датчиков{% endblock %}</title>
+    <script>try{var t=localStorage.getItem('theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t)}catch(e){}</script>
+    <link rel="stylesheet" href="/static/css/web.css?v=2">
+    {% block head %}{% endblock %}
+</head>
+<body>
+    <div class="page">
+        <main class="stack">
+            {% block content %}{% endblock %}
+        </main>
+    </div>
+    {% block scripts %}{% endblock %}
+</body>
+</html>

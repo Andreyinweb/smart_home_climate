@@ -1,0 +1,250 @@
+{# templates/web/sensors.html #}
+{% extends base_template %}
+
+{% block title %}Датчики{% endblock %}
+
+{% block content %}
+
+<div class="page-head">
+    <h1>Датчики</h1>
+</div>
+
+{% if is_first_setup %}
+<section class="card">
+    <div class="card-title">Первичная настройка датчиков</div>
+    <p class="label">Уличный датчик (#1 Street) уже создан. Проверьте его источник и добавьте минимум один датчик помещения (#2), чтобы система запустила опрос и начальную настройку.</p>
+</section>
+{% endif %}
+
+{% if error_message %}
+<section class="errors">
+    <div class="error-item">{{ error_message }}</div>
+</section>
+{% endif %}
+
+<form class="stack" action="/api/sensors/save" method="post" id="sensorsForm">
+
+    <!-- OUTDOOR SENSOR (ID=1, FIXED ROLE/NAME) -->
+    <section class="card stack">
+        <div class="card-head">
+            <div class="card-title">#1 · {{ street_sensor.name }}</div>
+            <span class="label">role: {{ street_sensor.role }} · активен</span>
+        </div>
+
+        <div class="fields">
+            <div class="field">
+                <label class="label" for="street_is_real">Источник</label>
+                <select id="street_is_real" name="street_is_real" class="inp js-source-toggle" data-mac-target="street_mac">
+                    <option value="0" {% if not street_sensor.is_real %}selected{% endif %}>Виртуальный (сайт погоды)</option>
+                    <option value="1" {% if street_sensor.is_real %}selected{% endif %}>Физический (BLE-датчик)</option>
+                </select>
+            </div>
+            <div class="field">
+                <label class="label" for="street_mac">MAC-адрес</label>
+                <input type="text" id="street_mac" name="street_mac" class="inp" value="{{ street_sensor.mac }}" placeholder="AA:BB:CC:DD:EE:FF" {% if not street_sensor.is_real %}disabled{% else %}required{% endif %}>
+            </div>
+        </div>
+    </section>
+
+    <!-- INDOOR SENSORS (ID >= 2) -->
+    <div class="stack" id="indoorList">
+        {% for s in indoor_sensors %}
+        {% set idx = loop.index0 %}
+        <section class="card stack sensor-card{% if not s.enabled %} disabled-block{% endif %}" data-saved="{{ '0' if s.is_new else '1' }}" data-sensor-id="{{ s.id }}">
+            <input type="hidden" name="row_index" value="{{ idx }}">
+            <input type="hidden" name="s_{{ idx }}_id" value="{{ s.id }}">
+
+            <div class="card-head">
+                <div class="card-title">#{{ s.id }}{% if s.id == 2 %} · Основной (отопление / программатор){% endif %}</div>
+                {% if s.id > 2 %}
+                <button type="button" class="btn-del js-remove-card" title="Удалить / отключить" aria-label="Удалить датчик">×</button>
+                {% endif %}
+            </div>
+
+            <div class="fields">
+                <div class="field">
+                    <label class="label" for="s_{{ idx }}_name">Название</label>
+                    <input type="text" id="s_{{ idx }}_name" name="s_{{ idx }}_name" class="inp" value="{{ s.name }}" placeholder="Например: Подвал" required>
+                </div>
+                <div class="field">
+                    <label class="label" for="s_{{ idx }}_room">Комната</label>
+                    <input type="text" id="s_{{ idx }}_room" name="s_{{ idx }}_room" class="inp" value="{{ s.room }}" placeholder="Комната">
+                </div>
+                <div class="field">
+                    <label class="label" for="s_{{ idx }}_is_real">Источник</label>
+                    <select id="s_{{ idx }}_is_real" name="s_{{ idx }}_is_real" class="inp js-source-toggle" data-mac-target="s_{{ idx }}_mac">
+                        <option value="1" {% if s.is_real %}selected{% endif %}>Физический (BLE)</option>
+                        <option value="0" {% if not s.is_real %}selected{% endif %}>Виртуальный</option>
+                    </select>
+                </div>
+                <div class="field">
+                    <label class="label" for="s_{{ idx }}_mac">MAC-адрес</label>
+                    <input type="text" id="s_{{ idx }}_mac" name="s_{{ idx }}_mac" class="inp" value="{{ s.mac }}" placeholder="AA:BB:CC:DD:EE:FF" {% if not s.is_real %}disabled{% else %}required{% endif %}>
+                </div>
+                <div class="field">
+                    <label class="label" for="s_{{ idx }}_role">Роль</label>
+                    <select id="s_{{ idx }}_role" name="s_{{ idx }}_role" class="inp">
+                        {% for role_opt in roles %}
+                        <option value="{{ role_opt }}" {% if s.role == role_opt %}selected{% endif %}>{{ role_opt }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="field">
+                    <label class="label" for="s_{{ idx }}_height">Высота, м</label>
+                    <input type="number" step="0.1" id="s_{{ idx }}_height" name="s_{{ idx }}_height" class="inp" value="{{ s.height }}" required>
+                </div>
+                <div class="field">
+                    <label class="label" for="s_{{ idx }}_branch">Ветка</label>
+                    <input type="number" min="0" id="s_{{ idx }}_branch" name="s_{{ idx }}_branch" class="inp" value="{{ s.branch }}" required>
+                </div>
+                <div class="field">
+                    <label class="label" for="s_{{ idx }}_sort_order">Порядок</label>
+                    <input type="number" min="0" id="s_{{ idx }}_sort_order" name="s_{{ idx }}_sort_order" class="inp" value="{{ s.sort_order }}" required>
+                </div>
+            </div>
+
+            {% if s.id == 2 %}
+            <input type="hidden" name="s_{{ idx }}_enabled" value="1">
+            <div class="label">Активен (обязательный датчик)</div>
+            {% else %}
+            <label class="check-field" for="s_{{ idx }}_enabled">
+                <input type="checkbox" id="s_{{ idx }}_enabled" name="s_{{ idx }}_enabled" value="1" class="js-enabled-toggle" {% if s.enabled %}checked{% endif %}>
+                <span>Активен (при отключении сохраняется история)</span>
+            </label>
+            {% endif %}
+        </section>
+        {% endfor %}
+    </div>
+
+    <button type="button" class="btn-add" id="addSensorBtn">+ Добавить датчик</button>
+    <button type="submit" class="btn btn-start">Сохранить датчики</button>
+</form>
+
+<template id="sensorCardTpl">
+    <section class="card stack sensor-card" data-saved="0" data-sensor-id="__SID__">
+        <input type="hidden" name="row_index" value="__IDX__">
+        <input type="hidden" name="s___IDX___id" value="__SID__">
+
+        <div class="card-head">
+            <div class="card-title">#__SID__ · Новый датчик</div>
+            <button type="button" class="btn-del js-remove-card" title="Удалить" aria-label="Удалить датчик">×</button>
+        </div>
+
+        <div class="fields">
+            <div class="field">
+                <label class="label" for="s___IDX___name">Название</label>
+                <input type="text" id="s___IDX___name" name="s___IDX___name" class="inp" placeholder="Название" required>
+            </div>
+            <div class="field">
+                <label class="label" for="s___IDX___room">Комната</label>
+                <input type="text" id="s___IDX___room" name="s___IDX___room" class="inp" placeholder="Комната">
+            </div>
+            <div class="field">
+                <label class="label" for="s___IDX___is_real">Источник</label>
+                <select id="s___IDX___is_real" name="s___IDX___is_real" class="inp js-source-toggle" data-mac-target="s___IDX___mac">
+                    <option value="1" selected>Физический (BLE)</option>
+                    <option value="0">Виртуальный</option>
+                </select>
+            </div>
+            <div class="field">
+                <label class="label" for="s___IDX___mac">MAC-адрес</label>
+                <input type="text" id="s___IDX___mac" name="s___IDX___mac" class="inp" placeholder="AA:BB:CC:DD:EE:FF" required>
+            </div>
+            <div class="field">
+                <label class="label" for="s___IDX___role">Роль</label>
+                <select id="s___IDX___role" name="s___IDX___role" class="inp">
+                    {% for role_opt in roles %}
+                    <option value="{{ role_opt }}">{{ role_opt }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="field">
+                <label class="label" for="s___IDX___height">Высота, м</label>
+                <input type="number" step="0.1" id="s___IDX___height" name="s___IDX___height" class="inp" value="0.0" required>
+            </div>
+            <div class="field">
+                <label class="label" for="s___IDX___branch">Ветка</label>
+                <input type="number" min="0" id="s___IDX___branch" name="s___IDX___branch" class="inp" value="0" required>
+            </div>
+            <div class="field">
+                <label class="label" for="s___IDX___sort_order">Порядок</label>
+                <input type="number" min="0" id="s___IDX___sort_order" name="s___IDX___sort_order" class="inp" value="__SID__" required>
+            </div>
+        </div>
+
+        <label class="check-field" for="s___IDX___enabled">
+            <input type="checkbox" id="s___IDX___enabled" name="s___IDX___enabled" value="1" class="js-enabled-toggle" checked>
+            <span>Активен</span>
+        </label>
+    </section>
+</template>
+
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+    var list = document.getElementById('indoorList');
+    var tpl = document.getElementById('sensorCardTpl');
+    var addBtn = document.getElementById('addSensorBtn');
+    var nextIdx = Number("{{ indoor_sensors|length|default(0) }}") || 0;
+    var nextSid = Number("{{ next_sensor_id|default(1) }}") || 1;
+
+    function syncMacInput(selectEl) {
+        var macEl = document.getElementById(selectEl.dataset.macTarget);
+        if (!macEl) return;
+        var isReal = selectEl.value === '1';
+        macEl.disabled = !isReal;
+        macEl.required = isReal;
+        if (!isReal) macEl.value = '';
+    }
+
+    function bindCard(root) {
+        if (!root) return;
+        root.querySelectorAll('.js-source-toggle').forEach(function (sel) {
+            syncMacInput(sel);
+            sel.addEventListener('change', function () { syncMacInput(sel); });
+        });
+        root.querySelectorAll('.js-enabled-toggle').forEach(function (chk) {
+            chk.addEventListener('change', function () {
+                var card = chk.closest('.sensor-card');
+                if (card) card.classList.toggle('disabled-block', !chk.checked);
+            });
+        });
+        root.querySelectorAll('.js-remove-card').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                var card = btn.closest('.sensor-card');
+                if (!card) return;
+                if (card.dataset.saved === '1') {
+                    // Saved sensors (id > 2) are disabled rather than removed so history stays intact.
+                    var chk = card.querySelector('.js-enabled-toggle');
+                    if (chk) {
+                        chk.checked = false;
+                        card.classList.add('disabled-block');
+                    }
+                } else {
+                    card.remove();
+                }
+            });
+        });
+    }
+
+    bindCard(document);
+
+    if (addBtn && tpl && list) {
+        addBtn.addEventListener('click', function () {
+            var html = tpl.innerHTML
+                .replace(/__IDX__/g, String(nextIdx++))
+                .replace(/__SID__/g, String(nextSid++));
+            var wrap = document.createElement('div');
+            wrap.innerHTML = html.trim();
+            var card = wrap.firstElementChild;
+            if (card) {
+                list.appendChild(card);
+                bindCard(card);
+            }
+        });
+    }
+})();
+</script>
+{% endblock %}

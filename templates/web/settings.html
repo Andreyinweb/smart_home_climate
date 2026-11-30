@@ -11,24 +11,29 @@
 
 <form class="stack" action="/api/settings/update" method="post">
 
-    <!-- РЕЖИМЫ И ОПРОС -->
+    <!-- SYSTEM AND POLLING -->
     <section class="card stack">
-        <div class="card-title">Режимы и опрос</div>
-
-        <div class="field">
-            <label class="label" for="mode">Режим работы (mode)</label>
-            <select id="mode" name="mode" class="inp">
-                {% for m in ['BASEMENT_STREET_FLOOR', 'BASEMENT_STREET', 'BASEMENT_FLOOR', 'BASEMENT'] %}
-                <option value="{{ m }}" {% if mode == m %}selected{% endif %}>{{ m }}</option>
-                {% endfor %}
-            </select>
-        </div>
+        <div class="card-title">Система и опрос</div>
 
         <div class="field">
             <label class="label" for="programmer_mode">Режим программатора (programmer_mode)</label>
             <select id="programmer_mode" name="programmer_mode" class="inp">
-                {% for m in ['PROGRAMMER_CONST', 'PROGRAMMER_TEMPORARILY_CONST', 'PROGRAMMER_TEMPORARILY_WEEK', 'PROGRAMMER_WEEK'] %}
+                {% for m in programmer_modes | default(['PROGRAMMER_CONST', 'PROGRAMMER_TEMPORARILY_CONST', 'PROGRAMMER_TEMPORARILY_WEEK', 'PROGRAMMER_WEEK']) %}
                 <option value="{{ m }}" {% if programmer_mode == m %}selected{% endif %}>{{ m }}</option>
+                {% endfor %}
+            </select>
+        </div>
+
+        <label class="check-field" for="humidity_programmer">
+            <input type="checkbox" id="humidity_programmer" name="humidity_programmer" value="1" {% if humidity_programmer %}checked{% endif %}>
+            <span>Программатор влажности (humidity_programmer)</span>
+        </label>
+
+        <div class="field">
+            <label class="label" for="language">Язык (language)</label>
+            <select id="language" name="language" class="inp">
+                {% for lang_code in supported_languages | default(['ru', 'uk', 'de', 'en']) %}
+                <option value="{{ lang_code }}" {% if language == lang_code %}selected{% endif %}>{{ lang_code }}</option>
                 {% endfor %}
             </select>
         </div>
@@ -36,21 +41,21 @@
         <div class="fields">
             <div class="field">
                 <label class="label" for="interval_seconds">Интервал опроса, сек</label>
-                <input type="number" id="interval_seconds" name="interval_seconds" class="inp" value="{{ interval_seconds }}" required>
+                <input type="number" id="interval_seconds" name="interval_seconds" class="inp" value="{{ interval_seconds }}" min="1" required>
             </div>
             <div class="field">
                 <label class="label" for="max_retries">Макс. попыток опроса</label>
-                <input type="number" id="max_retries" name="max_retries" class="inp" value="{{ max_retries }}" required>
+                <input type="number" id="max_retries" name="max_retries" class="inp" value="{{ max_retries }}" min="1" required>
             </div>
         </div>
 
         <div class="field">
             <label class="label" for="website_return_time">Автообновление сайта, сек</label>
-            <input type="number" id="website_return_time" name="website_return_time" class="inp" value="{{ website_return_time }}" required>
+            <input type="number" id="website_return_time" name="website_return_time" class="inp" value="{{ website_return_time }}" min="0" required>
         </div>
     </section>
 
-    <!-- ВЛАЖНОСТЬ -->
+    <!-- HUMIDITY -->
     <section class="card stack">
         <div class="card-title">Влажность</div>
 
@@ -74,7 +79,7 @@
         </div>
     </section>
 
-    <!-- ТЕМПЕРАТУРА -->
+    <!-- TEMPERATURE -->
     <section class="card stack">
         <div class="card-title">Температура</div>
 
@@ -96,14 +101,9 @@
                 <input type="number" step="0.1" id="hysteresis_temperature" name="hysteresis_temperature" class="inp" value="{{ hysteresis_temperature }}" required>
             </div>
         </div>
-
-        <div class="field">
-            <label class="label" for="t_floor_mac_diff">Разница температур пола (t_floor_mac_diff), °C</label>
-            <input type="number" step="0.01" id="t_floor_mac_diff" name="t_floor_mac_diff" class="inp" value="{{ t_floor_mac_diff }}" required>
-        </div>
     </section>
 
-    <!-- ГАЗ И ВОДА -->
+    <!-- GAS AND HOT WATER -->
     <section class="card stack">
         <div class="card-title">Газ и горячая вода</div>
 

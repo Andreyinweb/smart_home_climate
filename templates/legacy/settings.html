@@ -1,113 +1,102 @@
 <!-- templates/legacy/settings.html -->
 {% extends "legacy/base.html" %}
 
-{% block title %}Счетчик газа — Мониторинг климата{% endblock %}
+{% block title %}Настройки — Мониторинг климата{% endblock %}
 
 {% block content %}
 
-<form action="/api/settings/update" method="POST" class="settings-form">
-    
-    <div class="form-group" style="margin-bottom: 15px;">
-        <label for="mode" style="display: block; font-weight: bold; margin-bottom: 5px;">Режим работы (mode):</label>
-        <select id="mode" name="mode" class="input-field" style="width: 100%; padding: 8px; border: 1px solid #ccc; border-radius: 4px;">
-            <option value="BASEMENT_STREET_FLOOR" {% if mode == 'BASEMENT_STREET_FLOOR' %}selected{% endif %}>BASEMENT_STREET_FLOOR </option>
-            <option value="BASEMENT_STREET" {% if mode == 'BASEMENT_STREET' %}selected{% endif %}>BASEMENT_STREET</option>
-            <option value="BASEMENT_FLOOR" {% if mode == 'BASEMENT_FLOOR' %}selected{% endif %}>BASEMENT_FLOOR</option>
-            <option value="BASEMENT" {% if mode == 'BASEMENT' %}selected{% endif %}>BASEMENT</option>
+<form action="/api/settings/update" method="POST" class="card settings-form">
+
+    <div class="form-group">
+        <label for="programmer_mode" class="form-label">Режим программатора (programmer_mode):</label>
+        <select id="programmer_mode" name="programmer_mode" class="input-field">
+            {% for m in programmer_modes | default(['PROGRAMMER_CONST', 'PROGRAMMER_TEMPORARILY_CONST', 'PROGRAMMER_TEMPORARILY_WEEK', 'PROGRAMMER_WEEK']) %}
+            <option value="{{ m }}" {% if programmer_mode == m %}selected{% endif %}>{{ m }}</option>
+            {% endfor %}
         </select>
     </div>
 
-    <div class="form-group" style="margin-bottom: 15px;">
-        <label for="programmer_mode" style="display: block; font-weight: bold; margin-bottom: 5px;">Режим программатора (programmer_mode):</label>
-        <select id="programmer_mode" name="programmer_mode" class="input-field" style="width: 100%; padding: 8px; border: 1px solid #ccc; border-radius: 4px;">
-            <option value="PROGRAMMER_CONST" {% if programmer_mode == 'PROGRAMMER_CONST' %}selected{% endif %}>PROGRAMMER_CONST</option>
-            <option value="PROGRAMMER_TEMPORARILY_CONST" {% if programmer_mode == 'PROGRAMMER_TEMPORARILY_CONST' %}selected{% endif %}>PROGRAMMER_TEMPORARILY_CONST</option>
-            <option value="PROGRAMMER_TEMPORARILY_WEEK" {% if programmer_mode == 'PROGRAMMER_TEMPORARILY_WEEK' %}selected{% endif %}>PROGRAMMER_TEMPORARILY_WEEK</option>
-            <option value="PROGRAMMER_WEEK" {% if programmer_mode == 'PROGRAMMER_WEEK' %}selected{% endif %}>PROGRAMMER_WEEK</option>
+    <div class="form-group checkbox-row">
+        <input type="checkbox" id="humidity_programmer" name="humidity_programmer" value="1" class="checkbox-lg" {% if humidity_programmer %}checked{% endif %}>
+        <label for="humidity_programmer" class="form-label-inline">Программатор влажности (humidity_programmer)</label>
+    </div>
+
+    <div class="form-group">
+        <label for="language" class="form-label">Язык интерфейса (language):</label>
+        <select id="language" name="language" class="input-field">
+            {% for lang_code in supported_languages | default(['ru', 'uk', 'de', 'en']) %}
+            <option value="{{ lang_code }}" {% if language == lang_code %}selected{% endif %}>{{ lang_code }}</option>
+            {% endfor %}
         </select>
     </div>
 
-    <div class="form-group" style="margin-bottom: 15px;">
-        <label for="interval_seconds" style="display: block; font-weight: bold; margin-bottom: 5px;">Интервал опроса (сек):</label>
-        <input type="number" id="interval_seconds" name="interval_seconds" value="{{ interval_seconds }}" required style="width: 100%; padding: 8px; border: 1px solid #ccc; border-radius: 4px;">
+    <div class="form-group">
+        <label for="interval_seconds" class="form-label">Интервал опроса (сек):</label>
+        <input type="number" id="interval_seconds" name="interval_seconds" class="input-field" value="{{ interval_seconds }}" min="1" required>
     </div>
 
-    <div class="form-group" style="margin-bottom: 15px;">
-        <label for="max_retries" style="display: block; font-weight: bold; margin-bottom: 5px;">Макс. попыток опроса (max_retries):</label>
-        <input type="number" id="max_retries" name="max_retries" value="{{ max_retries }}" required style="width: 100%; padding: 8px; border: 1px solid #ccc; border-radius: 4px;">
+    <div class="form-group">
+        <label for="max_retries" class="form-label">Макс. попыток опроса (max_retries):</label>
+        <input type="number" id="max_retries" name="max_retries" class="input-field" value="{{ max_retries }}" min="1" required>
     </div>
 
-    <div class="form-group" style="margin-bottom: 15px;">
-        <label for="website_return_time" style="display: block; font-weight: bold; margin-bottom: 5px;">Интервал автообновления сайта (сек):</label>
-        <input type="number" id="website_return_time" name="website_return_time" value="{{ website_return_time }}" required style="width: 100%; padding: 8px; border: 1px solid #ccc; border-radius: 4px;">
+    <div class="form-group">
+        <label for="website_return_time" class="form-label">Интервал автообновления сайта (сек):</label>
+        <input type="number" id="website_return_time" name="website_return_time" class="input-field" value="{{ website_return_time }}" min="0" required>
     </div>
 
-    <div class="form-group" style="margin-bottom: 15px;">
-        <label for="t_floor_mac_diff" style="display: block; font-weight: bold; margin-bottom: 5px;">
-            Разница температур пола (t_floor_mac_diff, °C):
-        </label>
-        <div style="display: flex; align-items: center; gap: 15px; flex-wrap: wrap;">
-            <input type="number" step="0.01" id="t_floor_mac_diff" name="t_floor_mac_diff" value="{{ t_floor_mac_diff }}" required style="flex: 1; min-width: 150px; padding: 8px; border: 1px solid #ccc; border-radius: 4px;">
-            <span class="info-badge" style="background-color: #e0f2fe; color: #0369a1; padding: 8px 12px; border-radius: 6px; font-weight: 600; font-size: 0.9em;">
-                DB average_temp: <strong>{{ average_temp }} °C</strong>
-            </span>
-        </div>
+    <div class="form-group">
+        <label for="absolute_humidity_tolerance" class="form-label">Погрешность абс. влажности (absolute_humidity_tolerance):</label>
+        <input type="number" step="0.01" id="absolute_humidity_tolerance" name="absolute_humidity_tolerance" class="input-field" value="{{ absolute_humidity_tolerance }}" required>
     </div>
 
-    <div class="form-group" style="margin-bottom: 15px;">
-        <label for="absolute_humidity_tolerance" style="display: block; font-weight: bold; margin-bottom: 5px;">Погрешность абс. влажности (absolute_humidity_tolerance):</label>
-        <input type="number" step="0.01" id="absolute_humidity_tolerance" name="absolute_humidity_tolerance" value="{{ absolute_humidity_tolerance }}" required style="width: 100%; padding: 8px; border: 1px solid #ccc; border-radius: 4px;">
+    <div class="form-group">
+        <label for="minimum_humidity" class="form-label">Минимальная отн. влажность (%):</label>
+        <input type="number" step="0.1" id="minimum_humidity" name="minimum_humidity" class="input-field" value="{{ minimum_humidity }}" required>
     </div>
 
-    <div class="form-group" style="margin-bottom: 15px;">
-        <label for="minimum_humidity" style="display: block; font-weight: bold; margin-bottom: 5px;">Минимальная отн. влажность (%):</label>
-        <input type="number" step="0.1" id="minimum_humidity" name="minimum_humidity" value="{{ minimum_humidity }}" required style="width: 100%; padding: 8px; border: 1px solid #ccc; border-radius: 4px;">
+    <div class="form-group">
+        <label for="target_rh" class="form-label">Целевая отн. влажность (target_rh, %):</label>
+        <input type="number" step="0.1" id="target_rh" name="target_rh" class="input-field" value="{{ target_rh }}" required>
     </div>
 
-    <div class="form-group" style="margin-bottom: 15px;">
-        <label for="target_rh" style="display: block; font-weight: bold; margin-bottom: 5px;">Целевая отн. влажность (target_rh, %):</label>
-        <input type="number" step="0.1" id="target_rh" name="target_rh" value="{{ target_rh }}" required style="width: 100%; padding: 8px; border: 1px solid #ccc; border-radius: 4px;">
+    <div class="form-group">
+        <label for="dangerous_humidity" class="form-label">Опасная отн. влажность (%):</label>
+        <input type="number" step="0.1" id="dangerous_humidity" name="dangerous_humidity" class="input-field" value="{{ dangerous_humidity }}" required>
     </div>
 
-    <div class="form-group" style="margin-bottom: 15px;">
-        <label for="dangerous_humidity" style="display: block; font-weight: bold; margin-bottom: 5px;">Опасная отн. влажность (%):</label>
-        <input type="number" step="0.1" id="dangerous_humidity" name="dangerous_humidity" value="{{ dangerous_humidity }}" required style="width: 100%; padding: 8px; border: 1px solid #ccc; border-radius: 4px;">
+    <div class="form-group">
+        <label for="minimum_temperature" class="form-label">Минимальная температура (°C):</label>
+        <input type="number" step="0.1" id="minimum_temperature" name="minimum_temperature" class="input-field" value="{{ minimum_temperature }}" required>
     </div>
 
-    <div class="form-group" style="margin-bottom: 15px;">
-        <label for="minimum_temperature" style="display: block; font-weight: bold; margin-bottom: 5px;">Минимальная температура (°C):</label>
-        <input type="number" step="0.1" id="minimum_temperature" name="minimum_temperature" value="{{ minimum_temperature }}" required style="width: 100%; padding: 8px; border: 1px solid #ccc; border-radius: 4px;">
+    <div class="form-group">
+        <label for="target_temperature" class="form-label">Целевая температура (°C):</label>
+        <input type="number" step="0.1" id="target_temperature" name="target_temperature" class="input-field" value="{{ target_temperature }}" required>
     </div>
 
-    <div class="form-group" style="margin-bottom: 15px;">
-        <label for="target_temperature" style="display: block; font-weight: bold; margin-bottom: 5px;">Целевая температура (°C):</label>
-        <input type="number" step="0.1" id="target_temperature" name="target_temperature" value="{{ target_temperature }}" required style="width: 100%; padding: 8px; border: 1px solid #ccc; border-radius: 4px;">
+    <div class="form-group">
+        <label for="maximum_temperature" class="form-label">Максимальная температура (°C):</label>
+        <input type="number" step="0.1" id="maximum_temperature" name="maximum_temperature" class="input-field" value="{{ maximum_temperature }}" required>
     </div>
 
-    <div class="form-group" style="margin-bottom: 15px;">
-        <label for="maximum_temperature" style="display: block; font-weight: bold; margin-bottom: 5px;">Максимальная температура (°C):</label>
-        <input type="number" step="0.1" id="maximum_temperature" name="maximum_temperature" value="{{ maximum_temperature }}" required style="width: 100%; padding: 8px; border: 1px solid #ccc; border-radius: 4px;">
+    <div class="form-group">
+        <label for="hysteresis_temperature" class="form-label">Гистерезис температуры (hysteresis_temperature, °C):</label>
+        <input type="number" step="0.1" id="hysteresis_temperature" name="hysteresis_temperature" class="input-field" value="{{ hysteresis_temperature }}" required>
     </div>
 
-    <div class="form-group" style="margin-bottom: 15px;">
-        <label for="hysteresis_temperature" style="display: block; font-weight: bold; margin-bottom: 5px;">Гистерезис температуры (hysteresis_temperature, °C):</label>
-        <input type="number" step="0.1" id="hysteresis_temperature" name="hysteresis_temperature" value="{{ hysteresis_temperature }}" required style="width: 100%; padding: 8px; border: 1px solid #ccc; border-radius: 4px;">
+    <div class="form-group">
+        <label for="price_gas" class="form-label">Тариф на газ (грн/м³):</label>
+        <input type="number" step="0.01" id="price_gas" name="price_gas" class="input-field" value="{{ price_gas }}" required>
     </div>
 
-    <div class="form-group" style="margin-bottom: 20px;">
-        <label for="price_gas" style="display: block; font-weight: bold; margin-bottom: 5px;">Тариф на газ (грн/м³):</label>
-        <input type="number" step="0.01" id="price_gas" name="price_gas" value="{{ price_gas }}" required style="width: 100%; padding: 8px; border: 1px solid #ccc; border-radius: 4px;">
+    <div class="form-group">
+        <label for="hot_water_per_hour" class="form-label">Потребление горячей воды (м³/час):</label>
+        <input type="number" step="0.01" id="hot_water_per_hour" name="hot_water_per_hour" class="input-field" value="{{ hot_water_per_hour }}" required>
     </div>
 
-    <div class="form-group" style="margin-bottom: 20px;">
-        <label for="hot_water_per_hour" style="display: block; font-weight: bold; margin-bottom: 5px;">Потребление горячей воды (м³/час):</label>
-        <input type="number" step="0.01" id="hot_water_per_hour" name="hot_water_per_hour" value="{{ hot_water_per_hour }}" required style="width: 100%; padding: 8px; border: 1px solid #ccc; border-radius: 4px;">
-    </div>
-
-    <div class="form-actions" style="margin-top: 25px;">
-        <button type="submit" style="background-color: #2563eb; color: white; padding: 10px 24px; border: none; border-radius: 6px; font-weight: bold; cursor: pointer; font-size: 1rem;">
-            💾 Сохранить настройки
-        </button>
+    <div class="form-actions">
+        <button type="submit" class="btn btn-primary">Сохранить настройки</button>
     </div>
 </form>
 
