@@ -1,8 +1,8 @@
 # app/services/programmer_service.py
 
-from datetime import datetime, timedelta, time as dtime
+from datetime import datetime, time as dtime, timedelta
 import logging
-from typing import List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from app.core.config import settings
 from app.core.db_settings import get_settings_db
@@ -11,42 +11,33 @@ from app.services.heating_service import HeatingController
 
 logger = logging.getLogger("climat_app.programmer_service")
 
-# Порядок дней недели соответствует datetime.weekday(): Mo=0 ... Su=6
+# Weekday order aligned with datetime.weekday(): Mo=0 ... Su=6.
 WEEK_DAYS = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
-
-# Поля системной строки id=1, которые нельзя задавать извне
-SYSTEM_FIELDS = (
-    "id",
-    "now_id",
-    "next_id",
-    "week_time",
-    "week_temperature",
-    "updated_at",
-)
 
 
 class Programmer:
     """
-    Класс программатора для управления режимами отопления.
+    Temperature programmer controller managing constant, temporary, and weekly heating modes.
+
+    Weekly schedule rows live in `programmer_week` (id >= 1, no dummy system row).
+    Each `programmer_week` row stores `next_id` pointing to the next row in its `week_mode`,
+    updated on save/add/delete/mode-switch. The active interval state (`week_mode`, `now_id`,
+    `next_id`, `period_end`) is stored in `heating_table` (id=1).
     """
 
     def __init__(self, heating_controller: HeatingController) -> None:
         self.heating_controller = heating_controller
 
     # ------------------------------------------------------------------
-    # Вспомогательные методы
+    # Schedule link and time helpers
     # ------------------------------------------------------------------
 
+    @staticmethod
     def _calculate_target_datetime(
-        self, updated_at_str: str, temporarily_time_str: str
+        updated_at_str: str, temporarily_time_str: str
     ) -> Optional[datetime]:
-        """
-        Вычисление точной даты и времени окончания временного режима с учетом перехода через сутки.
-        """
+        """Compute temporary mode expiration datetime accounting for midnight wrap-around."""
         if not updated_at_str or not temporarily_time_str:
-            logger.debug(
-                "[_calculate_target_datetime] Отсутствует время или дата установки для расчета окончания."
-            )
             return None
 
         try:
@@ -58,44 +49,19 @@ class Programmer:
             target_dt = updated_at_dt.replace(
                 hour=hours, minute=minutes, second=0, microsecond=0
             )
-
             if target_dt <= updated_at_dt:
                 target_dt += timedelta(days=1)
-                logger.debug(
-                    f"[_calculate_target_datetime] Переход через сутки: установка {updated_at_dt}, "
-                    f"целевое время {temporarily_time_str} -> окончание {target_dt}"
-                )
-            else:
-                logger.debug(
-                    f"[_calculate_target_datetime] Окончание в тот же день: установка {updated_at_dt}, "
-                    f"целевое время {temporarily_time_str} -> окончание {target_dt}"
-                )
-
             return target_dt
         except Exception as e:
             logger.error(
-                f"[_calculate_target_datetime] Ошибка расчета target_datetime: {e}"
+                f"[_calculate_target_datetime] Error calculating target datetime: {e}"
             )
             return None
 
-    async def _get_mode_records(self, week_mode: str) -> List[dict]:
-        """
-        Получение всех записей расписания (id > 1) для указанного режима, отсортированных по week_time.
-        """
-        records = await db.get("programmer_week", where={"week_mode": week_mode})
-        mode_records = [r for r in records if r.get("id", 0) > 1]
-        mode_records.sort(key=lambda x: str(x.get("week_time", "")))
-        return mode_records
-
     @staticmethod
-    def _week_day_indices(week_day: str) -> set:
-        """
-        Преобразует значение week_day в набор индексов дней недели (Mo=0 ... Su=6).
-        Поддерживаются диапазоны ('Mo_Fr', 'Sa_Su', 'Mo_Su', переход через воскресенье, например 'Sa_Mo')
-        и одиночные дни ('Mo'). Неизвестное значение трактуется как "каждый день".
-        """
+    def _week_day_indices(week_day: Optional[str]) -> set[int]:
+        """Convert week_day ('Mo_Fr', 'Sa_Su', 'Mo_Su', 'Sa_Mo', 'Mo') to weekday indices."""
         value = str(week_day or "").strip()
-
         if "_" in value:
             start_s, end_s = value.split("_", 1)
             if start_s in WEEK_DAYS and end_s in WEEK_DAYS:
@@ -107,44 +73,118 @@ class Programmer:
             return {WEEK_DAYS.index(value)}
 
         logger.warning(
-            f"[_week_day_indices] Неизвестное значение week_day='{value}', используются все дни недели."
+            f"[_week_day_indices] Unknown week_day='{value}', falling back to all weekdays."
         )
         return set(range(7))
 
-    def _select_week_records(self, mode_records: List[dict], now: datetime):
-        """
-        Выбор активной и следующей записи расписания с учетом дня недели и времени.
-        Возвращает (now_rec, next_rec, next_dt) или None, если выбрать не из чего.
-        next_dt - точные дата и время наступления следующей записи.
-        """
-        events = []  # (datetime события, id записи, запись)
+    @staticmethod
+    def _canonical_sort_records(
+        week_mode: str, mode_records: List[Dict[str, Any]]
+    ) -> List[Dict[str, Any]]:
+        """Sort rows of a week_mode canonically by (day group order, week_time, id)."""
+        allowed_days = settings.days_week_mode.get(week_mode, [])
+        ordered = [dict(r) for r in mode_records]
+        ordered.sort(
+            key=lambda r: (
+                allowed_days.index(r.get("week_day"))
+                if r.get("week_day") in allowed_days
+                else len(allowed_days),
+                str(r.get("week_time", "")),
+                int(r.get("id", 0)),
+            )
+        )
+        return ordered
 
+    async def _get_mode_records(self, week_mode: str) -> List[Dict[str, Any]]:
+        """Load all schedule rows (id >= 1) for week_mode sorted canonically."""
+        records = await db.get(
+            "programmer_week", where={"week_mode": week_mode}, log_to_api=False
+        )
+        return self._canonical_sort_records(week_mode, records)
+
+    async def _relink_week_mode_rows(self, week_mode: str) -> List[Dict[str, Any]]:
+        """
+        Recompute and persist `next_id` on every programmer_week row of `week_mode`.
+        Called on save, add, delete, or mode switch rather than inside polling cycles.
+        """
+        ordered = await self._get_mode_records(week_mode)
+        n = len(ordered)
+        if n == 0:
+            return []
+
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        to_update: List[Dict[str, Any]] = []
+        for idx, row in enumerate(ordered):
+            target_next_id = int(ordered[(idx + 1) % n]["id"])
+            if row.get("next_id") != target_next_id:
+                row["next_id"] = target_next_id
+                to_update.append(
+                    {
+                        "id": row["id"],
+                        "next_id": target_next_id,
+                        "updated_at": now_str,
+                    }
+                )
+
+        if to_update:
+            await db.upsert("programmer_week", to_update, pk_col="id", log_to_api=False)
+            logger.debug(
+                f"[_relink_week_mode_rows] Updated next_id on {len(to_update)} rows for mode '{week_mode}'."
+            )
+        return ordered
+
+    def _next_occurrence_after(
+        self, rec: Dict[str, Any], after_dt: datetime
+    ) -> Optional[datetime]:
+        """Return the earliest datetime strictly after `after_dt` matching `rec`."""
+        try:
+            parts = str(rec.get("week_time", "")).strip().split(":")
+            rec_time = dtime(int(parts[0]), int(parts[1]) if len(parts) > 1 else 0)
+        except (ValueError, IndexError):
+            logger.warning(
+                f"[_next_occurrence_after] Invalid week_time in id={rec.get('id')}: {rec.get('week_time')}"
+            )
+            return None
+
+        day_indices = self._week_day_indices(rec.get("week_day"))
+        for offset in range(0, 8):
+            day = after_dt.date() + timedelta(days=offset)
+            if day.weekday() in day_indices:
+                cand = datetime.combine(day, rec_time)
+                if cand > after_dt:
+                    return cand
+        return None
+
+    def _select_week_records(
+        self, mode_records: List[Dict[str, Any]], now: datetime
+    ) -> Optional[Tuple[Dict[str, Any], Dict[str, Any], datetime]]:
+        """
+        Resolve active row, next row, and exact transition datetime at `now`.
+        Used on save/switch/init or recovery when advancing across multiple missed cycles.
+        """
+        events: List[Tuple[datetime, int, Dict[str, Any]]] = []
         for rec in mode_records:
             try:
                 parts = str(rec.get("week_time", "")).strip().split(":")
                 rec_time = dtime(int(parts[0]), int(parts[1]) if len(parts) > 1 else 0)
             except (ValueError, IndexError):
                 logger.warning(
-                    f"[_select_week_records] Некорректное week_time у записи id={rec.get('id')}, пропуск."
+                    f"[_select_week_records] Invalid week_time on id={rec.get('id')}, skipping."
                 )
                 continue
 
             day_indices = self._week_day_indices(rec.get("week_day"))
-
-            # Каждая запись повторяется минимум раз в неделю, поэтому окна
-            # [-7; +7] дней достаточно, чтобы найти и прошлое, и будущее событие.
             for offset in range(-7, 8):
                 day = now.date() + timedelta(days=offset)
                 if day.weekday() in day_indices:
                     events.append(
-                        (datetime.combine(day, rec_time), rec.get("id", 0), rec)
+                        (datetime.combine(day, rec_time), int(rec.get("id", 0)), rec)
                     )
 
         if not events:
             return None
 
         events.sort(key=lambda e: (e[0], e[1]))
-
         past = [e for e in events if e[0] <= now]
         future = [e for e in events if e[0] > now]
         if not past or not future:
@@ -154,171 +194,266 @@ class Programmer:
         next_dt, _, next_rec = future[0]
         return now_rec, next_rec, next_dt
 
-    async def _set_week_system_row(
-        self, week_mode: str, mode_records: List[dict]
-    ) -> bool:
+    async def _sync_heating_schedule(
+        self,
+        week_mode: str,
+        now: Optional[datetime] = None,
+        mode_records: Optional[List[Dict[str, Any]]] = None,
+    ) -> Optional[Dict[str, Any]]:
         """
-        Запись в системную строку id=1 активной/следующей записи для режима week_mode.
+        Compute and persist active weekly state (`week_mode`, `now_id`, `next_id`, `period_end`)
+        into `heating_table` (id=1).
         """
-        now = datetime.now()
-        now_str = now.strftime("%Y-%m-%d %H:%M:%S")
+        ref_now = now or datetime.now()
+        records = (
+            mode_records
+            if mode_records is not None
+            else await self._relink_week_mode_rows(week_mode)
+        )
+        if not records:
+            logger.warning(
+                f"[_sync_heating_schedule] No records found for week_mode='{week_mode}'."
+            )
+            return None
 
-        selected = self._select_week_records(mode_records, now)
+        selected = self._select_week_records(records, ref_now)
         if not selected:
             logger.warning(
-                f"[_set_week_system_row] Не удалось выбрать активную запись для режима '{week_mode}'."
+                f"[_sync_heating_schedule] Could not resolve active interval for '{week_mode}'."
             )
-            return False
+            return None
 
         now_rec, next_rec, next_dt = selected
-
+        now_str = ref_now.strftime("%Y-%m-%d %H:%M:%S")
         update_data = {
             "id": 1,
-            "now_id": now_rec.get("id"),
-            "next_id": next_rec.get("id"),
             "week_mode": week_mode,
-            "week_day": now_rec.get("week_day"),
-            "week_time": next_dt.strftime("%Y-%m-%d %H:%M:%S"),
-            "week_temperature": now_rec.get("week_temperature"),
+            "now_id": int(now_rec["id"]),
+            "next_id": int(next_rec["id"]),
+            "period_end": next_dt.strftime("%Y-%m-%d %H:%M:%S"),
             "updated_at": now_str,
         }
-
-        await db.upsert("programmer_week", [update_data], pk_col="id")
+        await db.upsert("heating_table", [update_data], pk_col="id", log_to_api=False)
         logger.debug(
-            f"[_set_week_system_row] Системная строка id=1 обновлена: {update_data}"
+            f"[_sync_heating_schedule] Updated heating_table (id=1): {update_data}"
         )
-        return True
+        return update_data
 
-    async def _refresh_week_system_row(self) -> bool:
+    async def _ensure_heating_schedule_current(
+        self, now: Optional[datetime] = None
+    ) -> Optional[Dict[str, Any]]:
         """
-        Пересчет системной строки id=1 для режима, который в ней сейчас записан.
-        Вызывается после изменения расписания, чтобы now_id/next_id не указывали на удаленные строки.
+        Ensure `heating_table` (id=1) has an up-to-date `now_id`, `next_id`, and `period_end > now`.
+        Used before switching from weekly mode into temporary mode.
         """
-        rows = await db.get("programmer_week", pk=1, pk_col="id")
-        sys_rec = rows[0] if rows else None
-        week_mode = sys_rec.get("week_mode") if sys_rec else None
+        ref_now = now or datetime.now()
+        rows = await db.get("heating_table", pk=1, pk_col="id", log_to_api=False)
+        heat_row = rows[0] if rows else None
+        week_mode = heat_row.get("week_mode") if heat_row else None
         if week_mode not in settings.days_week_mode:
             week_mode = "week"
 
-        mode_records = await self._get_mode_records(week_mode)
-        if not mode_records:
-            logger.warning(
-                f"[_refresh_week_system_row] Записи для режима '{week_mode}' отсутствуют."
-            )
-            return False
+        period_end_str = heat_row.get("period_end") if heat_row else None
+        if (
+            heat_row
+            and heat_row.get("now_id") is not None
+            and heat_row.get("next_id") is not None
+            and period_end_str
+        ):
+            try:
+                period_end_dt = datetime.strptime(
+                    str(period_end_str)[:19], "%Y-%m-%d %H:%M:%S"
+                )
+                if ref_now < period_end_dt:
+                    return heat_row
+            except ValueError:
+                pass
 
-        return await self._set_week_system_row(week_mode, mode_records)
+        return await self._sync_heating_schedule(week_mode, now=ref_now)
+
+    async def _advance_at_boundary(
+        self, heat_row: Dict[str, Any], now: datetime
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Advance `heating_table` (id=1) when `now >= period_end`.
+
+        Uses the precomputed `heating_table.next_id` and `programmer_week.next_id` links
+        directly for single-step transitions in 'week'/'day' modes; falls back cleanly to
+        `_sync_heating_schedule` for multi-day group transitions ('weekdays'/'weekdays_weekend')
+        or when more than one schedule step has elapsed (e.g., returning from temporary mode).
+        """
+        week_mode = heat_row.get("week_mode")
+        if week_mode not in settings.days_week_mode:
+            week_mode = "week"
+
+        curr_next_id = heat_row.get("next_id")
+        if curr_next_id is None:
+            return await self._sync_heating_schedule(week_mode, now=now)
+
+        if week_mode not in ("week", "day"):
+            return await self._sync_heating_schedule(week_mode, now=now)
+
+        new_now_rows = await db.get(
+            "programmer_week", pk=int(curr_next_id), pk_col="id", log_to_api=False
+        )
+        new_now_rec = new_now_rows[0] if new_now_rows else None
+        if (
+            not new_now_rec
+            or new_now_rec.get("week_mode") != week_mode
+            or new_now_rec.get("next_id") is None
+        ):
+            return await self._sync_heating_schedule(week_mode, now=now)
+
+        following_id = int(new_now_rec["next_id"])
+        following_rows = await db.get(
+            "programmer_week", pk=following_id, pk_col="id", log_to_api=False
+        )
+        following_rec = following_rows[0] if following_rows else None
+        if not following_rec or following_rec.get("week_mode") != week_mode:
+            return await self._sync_heating_schedule(week_mode, now=now)
+
+        # If `period_end` was passed long ago (for instance during a long temporary override),
+        # check from old period_end whether we skipped past the immediate next step too.
+        period_end_str = heat_row.get("period_end")
+        try:
+            old_end_dt = datetime.strptime(str(period_end_str)[:19], "%Y-%m-%d %H:%M:%S")
+        except Exception:
+            return await self._sync_heating_schedule(week_mode, now=now)
+
+        next_after_step = self._next_occurrence_after(following_rec, old_end_dt)
+        if next_after_step is None or now >= next_after_step:
+            return await self._sync_heating_schedule(week_mode, now=now)
+
+        update_data = {
+            "id": 1,
+            "week_mode": week_mode,
+            "now_id": int(new_now_rec["id"]),
+            "next_id": following_id,
+            "period_end": next_after_step.strftime("%Y-%m-%d %H:%M:%S"),
+            "updated_at": now.strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        await db.upsert("heating_table", [update_data], pk_col="id", log_to_api=False)
+        logger.info(
+            f"[_advance_at_boundary] Advanced weekly program: now_id={update_data['now_id']}, "
+            f"next_id={update_data['next_id']}, period_end={update_data['period_end']}"
+        )
+        return update_data
 
     # ------------------------------------------------------------------
-    # Основная логика
+    # Main cycle evaluation
     # ------------------------------------------------------------------
 
     async def evaluate(self) -> None:
         """
-        Основной метод проверки programmer_mode, оценки времени действия уставок и выбора режима.
+        Evaluate active programmer_mode and update heating_table start/stop thresholds.
+        Does NOT recompute weekly schedules during normal cycles inside an active interval.
         """
         sys_settings = await get_settings_db()
         programmer_mode = getattr(sys_settings, "programmer_mode", "PROGRAMMER_CONST")
-        logger.debug(
-            f"[evaluate] Старт проверки. Текущий режим программатора: {programmer_mode}"
-        )
-
         now = datetime.now()
 
         if programmer_mode == "PROGRAMMER_CONST":
-            logger.debug("[evaluate] Выполнение логики ПОСТОЯННОГО режима.")
             await self._process_programmer_const()
+            return
 
-        elif programmer_mode == "PROGRAMMER_WEEK":
-            logger.debug("[evaluate] Выполнение логики НЕДЕЛЬНОГО режима.")
-            rows = await db.get("programmer_week", pk=1, pk_col="id")
-            record = rows[0] if rows else None
-            if not record or not record.get("week_time"):
-                logger.warning(
-                    "[evaluate] Запись с id=1 в programmer_week не найдена или отсутствует week_time."
+        if programmer_mode == "PROGRAMMER_WEEK":
+            rows = await db.get("heating_table", pk=1, pk_col="id", log_to_api=False)
+            heat_row = rows[0] if rows else None
+            if not heat_row or heat_row.get("now_id") is None or not heat_row.get("period_end"):
+                week_mode = (
+                    heat_row.get("week_mode")
+                    if heat_row and heat_row.get("week_mode") in settings.days_week_mode
+                    else "week"
                 )
-                return
+                heat_row = await self._sync_heating_schedule(week_mode, now=now)
+                if not heat_row:
+                    return
 
             try:
-                target_dt = datetime.strptime(
-                    str(record["week_time"])[:19], "%Y-%m-%d %H:%M:%S"
+                period_end_dt = datetime.strptime(
+                    str(heat_row["period_end"])[:19], "%Y-%m-%d %H:%M:%S"
                 )
             except Exception as e:
                 logger.warning(
-                    f"[evaluate] Ошибка парсинга week_time ({record.get('week_time')}): {e}"
+                    f"[evaluate] Invalid heating_table.period_end ({heat_row.get('period_end')}): {e}"
                 )
-                return
+                heat_row = await self._sync_heating_schedule(
+                    heat_row.get("week_mode") or "week", now=now
+                )
+                if not heat_row:
+                    return
+                period_end_dt = datetime.strptime(
+                    str(heat_row["period_end"])[:19], "%Y-%m-%d %H:%M:%S"
+                )
 
-            if now >= target_dt:
+            if now >= period_end_dt:
                 logger.info(
-                    f"[evaluate] Время текущего цикла недельного режима истекло ({now} >= {target_dt}). Переход к следующему циклу."
+                    f"[evaluate] Weekly program boundary reached ({now:%Y-%m-%d %H:%M:%S} >= {period_end_dt:%Y-%m-%d %H:%M:%S}). Advancing..."
                 )
-                await self._advance_programmer_week_cycle()
+                heat_row = await self._advance_at_boundary(heat_row, now)
 
-            await self._process_programmer_week()
+            await self._process_programmer_week(heat_row)
+            return
 
-        elif programmer_mode == "PROGRAMMER_TEMPORARILY_CONST":
-            rows_temp = await db.get("programmer_temporarily", pk=1, pk_col="id")
+        if programmer_mode == "PROGRAMMER_TEMPORARILY_CONST":
+            rows_temp = await db.get(
+                "programmer_temporarily", pk=1, pk_col="id", log_to_api=False
+            )
             record = rows_temp[0] if rows_temp else None
-            is_expired = self._is_temporarily_expired(record, now)
-
-            if is_expired:
+            if self._is_temporarily_expired(record, now):
                 logger.info(
-                    "[evaluate] Время действия временного режима истекло или не задано. Возврат в PROGRAMMER_CONST."
+                    "[evaluate] Temporary constant mode expired. Returning to PROGRAMMER_CONST."
                 )
                 await db.upsert(
                     "settings_table",
                     [{"id": 1, "programmer_mode": "PROGRAMMER_CONST"}],
                     pk_col="id",
+                    log_to_api=False,
                 )
                 await self._process_programmer_const()
             else:
-                logger.debug("[evaluate] Режим PROGRAMMER_TEMPORARILY_CONST активен.")
                 await self._process_programmer_temporarily()
+            return
 
-        elif programmer_mode == "PROGRAMMER_TEMPORARILY_WEEK":
-            rows_temp = await db.get("programmer_temporarily", pk=1, pk_col="id")
+        if programmer_mode == "PROGRAMMER_TEMPORARILY_WEEK":
+            rows_temp = await db.get(
+                "programmer_temporarily", pk=1, pk_col="id", log_to_api=False
+            )
             record = rows_temp[0] if rows_temp else None
-            is_expired = self._is_temporarily_expired(record, now)
-
-            if is_expired:
+            if self._is_temporarily_expired(record, now):
                 logger.info(
-                    "[evaluate] Время действия временного режима истекло. Возврат в PROGRAMMER_WEEK."
+                    "[evaluate] Temporary weekly mode expired. Returning to PROGRAMMER_WEEK."
                 )
                 await db.upsert(
                     "settings_table",
                     [{"id": 1, "programmer_mode": "PROGRAMMER_WEEK"}],
                     pk_col="id",
+                    log_to_api=False,
                 )
-                rows_week = await db.get("programmer_week", pk=1, pk_col="id")
-                record_week = rows_week[0] if rows_week else None
-                if not record_week or not record_week.get("week_time"):
-                    logger.warning(
-                        "[evaluate] Запись с id=1 в programmer_week не найдена при переходе из TEMPORARILY_WEEK."
-                    )
-                    return
-                try:
-                    target_dt_week = datetime.strptime(
-                        str(record_week["week_time"])[:19], "%Y-%m-%d %H:%M:%S"
-                    )
-                    if now >= target_dt_week:
-                        await self._advance_programmer_week_cycle()
-                except Exception as e:
-                    logger.warning(
-                        f"[evaluate] Ошибка парсинга week_time при переходе из TEMPORARILY_WEEK: {e}"
-                    )
-                    return
-
-                await self._process_programmer_week()
+                rows_heat = await db.get(
+                    "heating_table", pk=1, pk_col="id", log_to_api=False
+                )
+                heat_row = rows_heat[0] if rows_heat else None
+                if not heat_row or not heat_row.get("period_end"):
+                    heat_row = await self._sync_heating_schedule("week", now=now)
+                else:
+                    try:
+                        end_dt = datetime.strptime(
+                            str(heat_row["period_end"])[:19], "%Y-%m-%d %H:%M:%S"
+                        )
+                        if now >= end_dt:
+                            heat_row = await self._advance_at_boundary(heat_row, now)
+                    except Exception:
+                        heat_row = await self._sync_heating_schedule(
+                            heat_row.get("week_mode") or "week", now=now
+                        )
+                await self._process_programmer_week(heat_row)
             else:
-                logger.debug("[evaluate] Режим PROGRAMMER_TEMPORARILY_WEEK активен.")
                 await self._process_programmer_temporarily()
 
     @staticmethod
-    def _is_temporarily_expired(record: Optional[dict], now: datetime) -> bool:
-        """
-        Проверка, истекло ли время временного режима. Пустое или нулевое время считается истекшим.
-        """
+    def _is_temporarily_expired(record: Optional[Dict[str, Any]], now: datetime) -> bool:
+        """Return True if temporary mode time is empty, zero, unparseable, or in the past."""
         temp_time_str = record.get("temporarily_time") if record else None
         if not temp_time_str or str(temp_time_str).strip() in (
             "",
@@ -332,38 +467,13 @@ class Programmer:
             return now >= target_dt
         except Exception as e:
             logger.error(
-                f"[_is_temporarily_expired] Ошибка парсинга temporarily_time ({temp_time_str}): {e}"
+                f"[_is_temporarily_expired] Error parsing temporarily_time ({temp_time_str}): {e}"
             )
             return True
 
-    async def _advance_programmer_week_cycle(self) -> None:
-        """
-        Переключение системной строки (id=1) таблицы programmer_week на следующую запись
-        с учетом дня недели и времени.
-        """
-        rows = await db.get("programmer_week", pk=1, pk_col="id")
-        sys_rec = rows[0] if rows else None
-        if not sys_rec:
-            logger.warning(
-                "[_advance_programmer_week_cycle] Системная запись с id=1 не найдена в programmer_week."
-            )
-            return
-
-        week_mode = sys_rec.get("week_mode")
-        if not week_mode:
-            logger.warning(
-                "[_advance_programmer_week_cycle] Поле week_mode не задано в системной строке id=1."
-            )
-            return
-
-        mode_records = await self._get_mode_records(week_mode)
-        if not mode_records:
-            logger.warning(
-                f"[_advance_programmer_week_cycle] Записи для режима '{week_mode}' не найдены."
-            )
-            return
-
-        await self._set_week_system_row(week_mode, mode_records)
+    # ------------------------------------------------------------------
+    # Mode transitions and persistence
+    # ------------------------------------------------------------------
 
     async def update_programmer_mode(
         self,
@@ -371,13 +481,10 @@ class Programmer:
         flag_const: bool = False,
         flag_week: bool = False,
     ) -> str:
-        """
-        Определение и обновление нового режима работы программатора в БД.
-        """
+        """Determine and persist new `programmer_mode` in `settings_table`."""
         sys_settings = await get_settings_db()
         current_mode = getattr(sys_settings, "programmer_mode", "PROGRAMMER_CONST")
 
-        # Определяем базовый режим (по неделе или постоянно)
         if flag_week:
             is_week = True
         elif flag_const:
@@ -385,7 +492,6 @@ class Programmer:
         else:
             is_week = current_mode in ("PROGRAMMER_WEEK", "PROGRAMMER_TEMPORARILY_WEEK")
 
-        # Определяем итоговый режим с учетом временного
         if flag_temporarily:
             new_mode = (
                 "PROGRAMMER_TEMPORARILY_WEEK"
@@ -395,39 +501,35 @@ class Programmer:
         else:
             new_mode = "PROGRAMMER_WEEK" if is_week else "PROGRAMMER_CONST"
 
-        logger.debug(
-            f"[update_programmer_mode] Смена режима: {current_mode} -> {new_mode}"
-        )
+        # Ensure weekly schedule pointers are current before entering or leaving weekly modes.
+        if new_mode in ("PROGRAMMER_TEMPORARILY_WEEK", "PROGRAMMER_WEEK"):
+            await self._ensure_heating_schedule_current()
 
+        logger.debug(f"[update_programmer_mode] Mode change: {current_mode} -> {new_mode}")
         await db.upsert(
             "settings_table",
             [{"id": 1, "programmer_mode": new_mode}],
             pk_col="id",
+            log_to_api=False,
         )
         return new_mode
 
     async def update_week_mode(self, week_mode: str) -> bool:
         """
-        Обновление системной строки (id=1) таблицы programmer_week при смене week_mode
-        с учетом текущего дня недели и времени.
+        Switch active `week_mode` in `heating_table` (id=1) and ensure `programmer_week.next_id`
+        links for that mode are up to date.
         """
-        mode_records = await self._get_mode_records(week_mode)
-        if not mode_records:
+        records = await self._relink_week_mode_rows(week_mode)
+        if not records:
             logger.debug(
-                f"[update_week_mode] Записи для режима '{week_mode}' отсутствуют в programmer_week. Строка id=1 не изменена."
+                f"[update_week_mode] No records for week_mode='{week_mode}'. heating_table unchanged."
             )
             return False
 
-        return await self._set_week_system_row(week_mode, mode_records)
-
-    # ------------------------------------------------------------------
-    # Сохранение настроек
-    # ------------------------------------------------------------------
+        return (await self._sync_heating_schedule(week_mode, mode_records=records)) is not None
 
     async def save_programmer_const(self, const_min: float, const_max: float) -> bool:
-        """
-        Сохранение настроек постоянного режима (строка id=1).
-        """
+        """Persist constant mode limits in `programmer_const` (id=1)."""
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         data = {
             "id": 1,
@@ -435,20 +537,21 @@ class Programmer:
             "const_max": const_max,
             "updated_at": now_str,
         }
-        logger.debug(f"[save_programmer_const] Запись в programmer_const: {data}")
-        await db.upsert("programmer_const", [data], pk_col="id")
+        await db.upsert("programmer_const", [data], pk_col="id", log_to_api=False)
         return True
 
     async def save_programmer_temporarily(
         self, temporarily: float, temporarily_time: Optional[str] = None
     ) -> bool:
         """
-        Сохранение настроек временного режима (строка id=1).
-        Если время не задано, временный режим действует до конца текущего цикла недельного режима.
-        """
-        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        Persist temporary mode settings in `programmer_temporarily` (id=1).
 
-        target_time_str = None
+        When switching from weekly mode without an explicit `temporarily_time`, computes/reads
+        the active weekly cycle end (`heating_table.period_end`) as the expiration timestamp.
+        """
+        now = datetime.now()
+        now_str = now.strftime("%Y-%m-%d %H:%M:%S")
+
         if temporarily_time and str(temporarily_time).strip() not in (
             "",
             "0",
@@ -460,9 +563,8 @@ class Programmer:
                 target_dt.strftime("%Y-%m-%d %H:%M:%S") if target_dt else None
             )
         else:
-            rows = await db.get("programmer_week", pk=1, pk_col="id")
-            sys_rec = rows[0] if rows else None
-            target_time_str = sys_rec.get("week_time") if sys_rec else None
+            heat_row = await self._ensure_heating_schedule_current(now=now)
+            target_time_str = heat_row.get("period_end") if heat_row else None
 
         data = {
             "id": 1,
@@ -470,10 +572,7 @@ class Programmer:
             "temporarily_time": target_time_str,
             "updated_at": now_str,
         }
-        logger.debug(
-            f"[save_programmer_temporarily] Запись в programmer_temporarily: {data}"
-        )
-        await db.upsert("programmer_temporarily", [data], pk_col="id")
+        await db.upsert("programmer_temporarily", [data], pk_col="id", log_to_api=False)
         return True
 
     async def save_programmer_week(
@@ -484,25 +583,22 @@ class Programmer:
         week_temps: List[Optional[float]],
     ) -> bool:
         """
-        Сохранение изменений строк таблицы programmer_week (для id > 1), удаление дубликатов
-        и пересчет системной строки id=1.
-        Дубликат - запись, у которой одновременно совпадают week_mode, week_day и week_time.
+        Persist edits to `programmer_week` rows (id >= 1), remove duplicates,
+        relink `next_id` pointers in `programmer_week`, and refresh `heating_table` (id=1).
         """
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        updated_modes = set()
+        updated_modes: set[str] = set()
 
         for w_id, w_day, w_time, w_temp in zip(
             week_ids, week_days, week_times, week_temps
         ):
-            if w_id <= 1 or w_temp is None:
+            if w_id < 1 or w_temp is None:
                 continue
 
-            rows = await db.get("programmer_week", pk=w_id, pk_col="id")
+            rows = await db.get("programmer_week", pk=w_id, pk_col="id", log_to_api=False)
             rec = rows[0] if rows else None
             if not rec:
-                logger.warning(
-                    f"[save_programmer_week] Запись id={w_id} не найдена, пропуск."
-                )
+                logger.warning(f"[save_programmer_week] Row id={w_id} not found, skipping.")
                 continue
             if rec.get("week_mode"):
                 updated_modes.add(rec["week_mode"])
@@ -514,101 +610,127 @@ class Programmer:
                 "week_temperature": w_temp,
                 "updated_at": now_str,
             }
-            logger.debug(
-                f"[save_programmer_week] Обновление строки {w_id} в programmer_week: {data}"
-            )
-            await db.upsert("programmer_week", [data], pk_col="id")
+            await db.upsert("programmer_week", [data], pk_col="id", log_to_api=False)
 
-        # Удаление дубликатов в пределах каждого измененного week_mode
+        # Deduplicate rows sharing (week_mode, week_day, week_time) within updated modes.
         for week_mode in updated_modes:
             mode_records = await self._get_mode_records(week_mode)
-
-            groups = {}
+            groups: Dict[Tuple[str, str, str], List[Dict[str, Any]]] = {}
             for r in mode_records:
                 key = (
-                    str(r["week_mode"]).strip(),
-                    str(r["week_day"]).strip(),
-                    str(r["week_time"]).strip(),
+                    str(r.get("week_mode", "")).strip(),
+                    str(r.get("week_day", "")).strip(),
+                    str(r.get("week_time", "")).strip(),
                 )
                 groups.setdefault(key, []).append(r)
 
             for (g_mode, g_day, g_time), group in groups.items():
                 if len(group) < 2:
                     continue
-                group.sort(key=lambda x: x.get("id", 0))
-                # Оставляем запись с меньшим id, остальные удаляем
+                group.sort(key=lambda x: int(x.get("id", 0)))
                 for dup_rec in group[1:]:
                     logger.info(
-                        f"[save_programmer_week] Удаление дубликата записи id={dup_rec.get('id')} "
-                        f"с week_mode='{g_mode}', week_day='{g_day}', week_time='{g_time}'"
+                        f"[save_programmer_week] Removing duplicate row id={dup_rec.get('id')} "
+                        f"({g_mode}, {g_day}, {g_time})"
                     )
-                    await self.delete_programmer_week_row(dup_rec["id"])
+                    await db.delete(
+                        "programmer_week", pk=dup_rec["id"], pk_col="id", log_to_api=False
+                    )
 
-        # Пересчет системной строки: её now_id/next_id могли измениться или указывать на удаленную строку
-        if updated_modes:
-            await self._refresh_week_system_row()
+            ordered = await self._relink_week_mode_rows(week_mode)
+
+            # Refresh heating_table schedule state if this mode is currently active in heating_table.
+            heat_rows = await db.get("heating_table", pk=1, pk_col="id", log_to_api=False)
+            active_mode = (
+                heat_rows[0].get("week_mode")
+                if heat_rows and heat_rows[0].get("week_mode") in settings.days_week_mode
+                else "week"
+            )
+            if week_mode == active_mode and ordered:
+                await self._sync_heating_schedule(week_mode, mode_records=ordered)
 
         return True
 
-    async def add_programmer_week_row(self, new_record: dict) -> bool:
+    async def add_programmer_week_row(self, new_record: Dict[str, Any]) -> bool:
         """
-        Добавление новой строки в расписание programmer_week (id > 1).
-        Системные поля (id, now_id, next_id, week_time, week_temperature) задаются не извне.
+        Insert a new row into `programmer_week`, relink `next_id`, and refresh `heating_table`.
         """
         if not new_record.get("id"):
-            rows = await db.get("programmer_week", order_col="id", limit=1)
+            rows = await db.get(
+                "programmer_week",
+                order_col="id",
+                order_asc=False,
+                limit=1,
+                log_to_api=False,
+            )
             max_rec = rows[0] if rows else None
-            new_id = (max_rec.get("id", 1) if max_rec else 1) + 1
+            new_id = (int(max_rec["id"]) if max_rec else 0) + 1
         else:
-            new_id = new_record["id"]
+            new_id = int(new_record["id"])
 
-        record = {k: v for k, v in new_record.items() if k not in ("now_id", "next_id")}
+        record = {k: v for k, v in new_record.items() if k != "next_id"}
         record["id"] = new_id
 
-        logger.debug(
-            f"[add_programmer_week_row] Вставка записи в programmer_week: {record}"
-        )
-        await db.upsert("programmer_week", [record], pk_col="id")
-        await self._refresh_week_system_row()
+        await db.upsert("programmer_week", [record], pk_col="id", log_to_api=False)
+
+        week_mode = str(record.get("week_mode") or "week")
+        ordered = await self._relink_week_mode_rows(week_mode)
+        heat_rows = await db.get("heating_table", pk=1, pk_col="id", log_to_api=False)
+        active_mode = heat_rows[0].get("week_mode") if heat_rows else "week"
+        if week_mode == active_mode and ordered:
+            await self._sync_heating_schedule(week_mode, mode_records=ordered)
         return True
 
     async def delete_programmer_week_row(self, row_id: int) -> bool:
         """
-        Удаление строки из расписания programmer_week по row_id (системная строка id=1 не удаляется).
+        Delete a row from `programmer_week` (preserving at least 1 row per week_mode),
+        relink `next_id`, and refresh `heating_table`.
         """
-        if row_id <= 1:
+        if row_id < 1:
             logger.warning(
-                f"[delete_programmer_week_row] Попытка удалить системную строку id={row_id} заблокирована."
+                f"[delete_programmer_week_row] Invalid row id={row_id} ignored."
             )
             return False
 
-        rows = await db.get("programmer_week", pk=row_id, pk_col="id")
+        rows = await db.get("programmer_week", pk=row_id, pk_col="id", log_to_api=False)
         rec = rows[0] if rows else None
         if not rec:
             logger.warning(
-                f"[delete_programmer_week_row] Запись с id={row_id} не найдена в programmer_week."
+                f"[delete_programmer_week_row] Row id={row_id} not found in programmer_week."
             )
             return False
 
-        logger.debug(
-            f"[delete_programmer_week_row] Удаление строки id={row_id} из programmer_week"
+        week_mode = str(rec.get("week_mode") or "week")
+        same_mode = await db.get(
+            "programmer_week", where={"week_mode": week_mode}, log_to_api=False
         )
-        await db.delete("programmer_week", pk=row_id, pk_col="id")
-        await self._refresh_week_system_row()
+        if len(same_mode) <= 1:
+            logger.warning(
+                f"[delete_programmer_week_row] Cannot delete the last remaining row of week_mode='{week_mode}'."
+            )
+            return False
+
+        await db.delete("programmer_week", pk=row_id, pk_col="id", log_to_api=False)
+        ordered = await self._relink_week_mode_rows(week_mode)
+
+        heat_rows = await db.get("heating_table", pk=1, pk_col="id", log_to_api=False)
+        active_mode = heat_rows[0].get("week_mode") if heat_rows else "week"
+        if week_mode == active_mode and ordered:
+            await self._sync_heating_schedule(week_mode, mode_records=ordered)
         return True
 
     # ------------------------------------------------------------------
-    # Применение уставок к heating_table
+    # Applying target thresholds to heating_table
     # ------------------------------------------------------------------
 
     async def _process_programmer_const(self) -> bool:
-        logger.debug(
-            "[_process_programmer_const] Загрузка настроек постоянного режима из БД."
-        )
-        rows = await db.get("programmer_const", pk=1, pk_col="id")
+        rows = await db.get("programmer_const", pk=1, pk_col="id", log_to_api=False)
         record = rows[0] if rows else None
         if not record:
-            logger.warning("Запись с id=1 в таблице programmer_const не найдена.")
+            logger.warning(
+                "Row id=1 not found in programmer_const.",
+                extra={"i18n_key": "log.prog_no_const"},
+            )
             return False
 
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -618,46 +740,55 @@ class Programmer:
             "temperature_stop": record["const_max"],
             "updated_at": now_str,
         }
-        await db.upsert("heating_table", [heating_data], pk_col="id")
-        logger.debug(
-            f"[_process_programmer_const] Установлены пороги отопления в heating_table: {heating_data}"
-        )
+        await db.upsert("heating_table", [heating_data], pk_col="id", log_to_api=False)
         return True
 
     async def _process_programmer_temporarily(self) -> bool:
-        logger.debug(
-            "[_process_programmer_temporarily] Загрузка настроек временного режима из БД."
-        )
-        rows = await db.get("programmer_temporarily", pk=1, pk_col="id")
+        rows = await db.get("programmer_temporarily", pk=1, pk_col="id", log_to_api=False)
         record = rows[0] if rows else None
         if not record or record.get("temporarily") is None:
-            logger.warning("Запись с id=1 в таблице programmer_temporarily не найдена.")
+            logger.warning(
+                "Row id=1 not found in programmer_temporarily.",
+                extra={"i18n_key": "log.prog_no_temp"},
+            )
             return False
 
         return await self._apply_heating_thresholds(
             float(record["temporarily"]), "_process_programmer_temporarily"
         )
 
-    async def _process_programmer_week(self) -> bool:
-        logger.debug(
-            "[_process_programmer_week] Загрузка настроек недельного режима из системной строки id=1 таблицы programmer_week."
-        )
-        rows = await db.get("programmer_week", pk=1, pk_col="id")
-        record = rows[0] if rows else None
-        if not record or record.get("week_temperature") is None:
+    async def _process_programmer_week(
+        self, heat_row: Optional[Dict[str, Any]] = None
+    ) -> bool:
+        if heat_row is None:
+            rows = await db.get("heating_table", pk=1, pk_col="id", log_to_api=False)
+            heat_row = rows[0] if rows else None
+
+        now_id = heat_row.get("now_id") if heat_row else None
+        if now_id is None:
             logger.warning(
-                "Запись с id=1 в таблице programmer_week не найдена или week_temperature отсутствует."
+                "Active weekly program not found in heating_table / programmer_week.",
+                extra={"i18n_key": "log.prog_no_week"},
+            )
+            return False
+
+        prog_rows = await db.get(
+            "programmer_week", pk=int(now_id), pk_col="id", log_to_api=False
+        )
+        prog_rec = prog_rows[0] if prog_rows else None
+        if not prog_rec or prog_rec.get("week_temperature") is None:
+            logger.warning(
+                "Active weekly program not found in heating_table / programmer_week.",
+                extra={"i18n_key": "log.prog_no_week"},
             )
             return False
 
         return await self._apply_heating_thresholds(
-            float(record["week_temperature"]), "_process_programmer_week"
+            float(prog_rec["week_temperature"]), "_process_programmer_week"
         )
 
     async def _apply_heating_thresholds(self, target_temp: float, caller: str) -> bool:
-        """
-        Расчет порогов включения/выключения отопления от целевой температуры и запись в heating_table.
-        """
+        """Compute heating start/stop hysteresis thresholds from target_temp and write heating_table."""
         sys_settings = await get_settings_db()
         hysteresis = getattr(sys_settings, "hysteresis_temperature", 1.0)
         if hysteresis is None:
@@ -670,8 +801,6 @@ class Programmer:
             "temperature_stop": round(target_temp + hysteresis / 2, 1),
             "updated_at": now_str,
         }
-        await db.upsert("heating_table", [heating_data], pk_col="id")
-        logger.debug(
-            f"[{caller}] Установлены пороги отопления в heating_table: {heating_data}"
-        )
+        await db.upsert("heating_table", [heating_data], pk_col="id", log_to_api=False)
+        logger.debug(f"[{caller}] Updated heating_table thresholds: {heating_data}")
         return True

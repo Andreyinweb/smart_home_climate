@@ -1,50 +1,53 @@
 <!-- templates/legacy/programmer.html -->
 {% extends "legacy/base.html" %}
 
-{% block title %}Программатор — Управление климатом{% endblock %}
+{% block title %}{{ t('prog.title_legacy') }}{% endblock %}
 
 {% block content %}
 <div class="card card-programmer">
     <div class="card-header programmer-card-header">
-        <h2 class="card-title">⏱️ Настройка программатора</h2>
+        <h2 class="card-title">⏱️ {{ t('prog.header') }}</h2>
     </div>
 
-    <!-- Блок текущих показателей датчика -->
+    <!-- Current sensor and time state -->
     <div class="programmer-block">
-        <div class="section-title">Текущее состояние</div>
+        <div class="section-title">{{ t('prog.current_state') }}</div>
         <table class="programmer-table">
             <tr>
-                <td><strong>День / Время</strong></td>
+                <td><strong>{{ t('prog.day_time') }}</strong></td>
                 <td>
                     <span class="val-highlight">{{ current_dow if current_dow else '—' }} {{ current_time if current_time else '—' }}</span>
                 </td>
             </tr>
             <tr>
-                <td><strong>Подвал Т</strong></td>
+                <td><strong>{{ main_sensor_name if main_sensor_name else t('hdr.temp_sensor') }}</strong></td>
                 <td>
-                    <span class="val-highlight">{{ "%.1f"|format(basement_temp) if basement_temp is defined and basement_temp is not none else '—' }} °C</span>
+                    <span class="val-highlight">{{ "%.1f"|format(now_temperature) if now_temperature is defined and now_temperature is not none else '—' }} °C</span>
                 </td>
             </tr>
         </table>
     </div>
 
-    <form action="/api/programmer/update" method="post" id="programmerForm" onsubmit="return validateForm(event)">
-        <!-- Блок Временно -->
+    <form action="/api/programmer/update" method="post" id="programmerForm" onsubmit="return validateForm(event)"
+          data-msg-confirm-switch="{{ t('prog.confirm_switch') }}"
+          data-msg-err-temp-time="{{ t('prog.err_temp_time') }}"
+          data-msg-err-const-min-max="{{ t('prog.err_const_min_max') }}">
+        <!-- Temporary mode -->
         <div class="programmer-block" id="block_temporarily">
             <div class="section-title">
                 <span>
-                    <input type="checkbox" id="flag_temporarily" name="flag_temporarily" class="checkbox-lg" {% if flag_temporarily %}checked{% endif %} onchange="toggleMode('temporarily')"> Временно
+                    <input type="checkbox" id="flag_temporarily" name="flag_temporarily" class="checkbox-lg" {% if flag_temporarily %}checked{% endif %} onchange="toggleMode('temporarily')"> {{ t('prog.temporarily') }}
                 </span>
             </div>
             <table class="programmer-table">
                 <tr>
-                    <td><strong>Температура</strong></td>
+                    <td><strong>{{ t('prog.temp_short') }}</strong></td>
                     <td>
-                        <input type="number" id="temporarily_temp" name="temporarily_temp" value="{{ "%.1f"|format(temporarily_temp) if temporarily_temp is defined and temporarily_temp is not none else '20.0' }}" step="0.1" min="15.0" max="30.0" class="input-blue input-w-90">
+                        <input type="number" id="temporarily_temp" name="temporarily_temp" value="{{ '%.1f'|format(temporarily_temp) if temporarily_temp is defined and temporarily_temp is not none else '20.0' }}" step="0.1" min="15.0" max="30.0" class="input-blue input-w-90">
                     </td>
                 </tr>
                 <tr>
-                    <td><strong>Время</strong></td>
+                    <td><strong>{{ t('prog.time') }}</strong></td>
                     <td>
                         <input type="time" id="temporarily_time" name="temporarily_time" value="{{ temporarily_time if temporarily_time else '' }}" class="input-blue input-w-110">
                     </td>
@@ -52,39 +55,39 @@
             </table>
         </div>
 
-        <!-- Блок Постоянно -->
+        <!-- Constant mode -->
         <div class="programmer-block" id="block_const">
             <div class="section-title">
                 <span>
-                    <input type="checkbox" id="flag_const" name="flag_const" class="checkbox-lg" {% if flag_const %}checked{% endif %} onchange="toggleMode('const')"> Постоянно
+                    <input type="checkbox" id="flag_const" name="flag_const" class="checkbox-lg" {% if flag_const %}checked{% endif %} onchange="toggleMode('const')"> {{ t('prog.const') }}
                 </span>
             </div>
             <table class="programmer-table">
                 <tr>
-                    <td><strong>Min</strong></td>
+                    <td><strong>{{ t('prog.min') }}</strong></td>
                     <td>
-                        <input type="number" id="const_min" name="const_min" value="{{ "%.1f"|format(const_min) if const_min is defined and const_min is not none else '18.0' }}" step="0.1" min="15.0" max="30.0" class="input-blue input-w-90">
+                        <input type="number" id="const_min" name="const_min" value="{{ '%.1f'|format(const_min) if const_min is defined and const_min is not none else '18.0' }}" step="0.1" min="15.0" max="30.0" class="input-blue input-w-90">
                     </td>
                 </tr>
                 <tr>
-                    <td><strong>Max</strong></td>
+                    <td><strong>{{ t('prog.max') }}</strong></td>
                     <td>
-                        <input type="number" id="const_max" name="const_max" value="{{ "%.1f"|format(const_max) if const_max is defined and const_max is not none else '24.0' }}" step="0.1" min="15.0" max="30.0" class="input-blue input-w-90">
+                        <input type="number" id="const_max" name="const_max" value="{{ '%.1f'|format(const_max) if const_max is defined and const_max is not none else '24.0' }}" step="0.1" min="15.0" max="30.0" class="input-blue input-w-90">
                     </td>
                 </tr>
             </table>
         </div>
 
-        <!-- Блок Недельный программатор -->
+        <!-- Weekly programmer mode -->
         <div class="programmer-block" id="block_week">
             <div class="section-title">
                 <span>
-                    <input type="checkbox" id="flag_week" name="flag_week" class="checkbox-lg" {% if flag_week %}checked{% endif %} onchange="toggleMode('week')"> По неделе
+                    <input type="checkbox" id="flag_week" name="flag_week" class="checkbox-lg" {% if flag_week %}checked{% endif %} onchange="toggleMode('week')"> {{ t('prog.week') }}
                 </span>
-                <!-- Select без name: не уходит с основной формой, смена режима идёт отдельным запросом -->
+                <!-- Select without name: excluded from main form submit; switching sends a separate request -->
                 <select id="week_mode" class="select-blue" data-current="{{ week_mode }}" onchange="switchWeekMode(this)">
                     {% for m in week_modes_list %}
-                        <option value="{{ m }}" {% if m == week_mode %}selected{% endif %}>{{ m }}</option>
+                        <option value="{{ m }}" {% if m == week_mode %}selected{% endif %}>{{ t('week_mode.' ~ m) }}</option>
                     {% endfor %}
                 </select>
             </div>
@@ -93,15 +96,15 @@
                 {% for group in grouped_records %}
                 <div class="day-block">
                     <div class="day-block-header">
-                        📅 Дни: {{ group.day }}
+                        📅 {{ t('prog.days_group', day=group.day_label) }}
                     </div>
                     {% if group.records %}
                     <table class="programmer-table">
                         <thead>
                             <tr>
-                                <th>День</th>
-                                <th>Время</th>
-                                <th>Т, °C</th>
+                                <th>{{ t('prog.col_day') }}</th>
+                                <th>{{ t('prog.col_time') }}</th>
+                                <th>{{ t('prog.col_temp') }}</th>
                                 <th class="th-action"></th>
                             </tr>
                         </thead>
@@ -112,13 +115,13 @@
                                     <input type="hidden" name="week_ids" value="{{ row.id }}">
                                     {% if week_mode == 'week' %}
                                         <select class="select-blue select-compact" disabled data-locked="true">
-                                            <option value="Mo_Su" selected>Mo_Su</option>
+                                            <option value="Mo_Su" selected>{{ t('wday.Mo_Su') }}</option>
                                         </select>
                                         <input type="hidden" name="week_days" value="Mo_Su">
                                     {% else %}
                                         <select name="week_days" class="select-blue select-compact">
                                             {% for d in allowed_days %}
-                                                <option value="{{ d }}" {% if d == row.week_day %}selected{% endif %}>{{ d }}</option>
+                                                <option value="{{ d }}" {% if d == row.week_day %}selected{% endif %}>{{ t('wday.' ~ d) }}</option>
                                             {% endfor %}
                                         </select>
                                     {% endif %}
@@ -127,52 +130,55 @@
                                     <input type="time" name="week_times" value="{{ row.week_time }}" class="input-blue input-time-row">
                                 </td>
                                 <td>
-                                    <input type="number" name="week_temps" value="{{ "%.1f"|format(row.week_temperature) if row.week_temperature is not none else '20.0' }}" step="0.1" min="15.0" max="30.0" class="input-blue input-temp-row">
+                                    <input type="number" name="week_temps" value="{{ '%.1f'|format(row.week_temperature) if row.week_temperature is not none else '20.0' }}" step="0.1" min="15.0" max="30.0" class="input-blue input-temp-row">
                                 </td>
                                 <td class="td-center">
-                                    <button type="submit" formaction="/api/programmer/week/delete/{{ row.id }}" class="btn-del" title="Удалить строку">✖</button>
+                                    <button type="submit" formaction="/api/programmer/week/delete/{{ row.id }}" class="btn-del" title="{{ t('prog.delete_row_title') }}">✖</button>
                                 </td>
                             </tr>
                             {% endfor %}
                         </tbody>
                     </table>
                     {% else %}
-                    <div class="empty-note">Записи отсутствуют</div>
+                    <div class="empty-note">{{ t('prog.no_records') }}</div>
                     {% endif %}
                 </div>
                 {% endfor %}
             {% else %}
-            <div class="empty-week">Записи для режима {{ week_mode }} отсутствуют.</div>
+            <div class="empty-week">{{ t('prog.no_records_mode', mode=t('week_mode.' ~ week_mode)) }}</div>
             {% endif %}
 
             <div class="add-row-wrap">
-                <button type="submit" formaction="/api/programmer/week/add" class="btn-add" title="Добавить строку">+</button>
+                <button type="submit" formaction="/api/programmer/week/add" class="btn-add" title="{{ t('prog.add_row_title') }}">+</button>
             </div>
         </div>
 
         <div class="btn-save-container">
-            <button type="submit" class="btn btn-start btn-save">Сохранить</button>
+            <button type="submit" class="btn btn-start btn-save">{{ t('prog.save') }}</button>
         </div>
     </form>
 
-    <!-- Отдельная форма смены режима дней недели. Вне programmerForm: вложенные формы недопустимы -->
-    <form id="weekModeForm" action="/api/programmer/week/mode" method="post" style="display:none">
+    <!-- Separate form for week_mode switching (nested forms are invalid HTML) -->
+    <form id="weekModeForm" action="/api/programmer/week/mode" method="post" class="d-none">
         <input type="hidden" name="week_mode" id="week_mode_target">
     </form>
 </div>
 
 <script>
-    // Отслеживание несохранённых правок в записях и флагах.
-    // Select режима исключён: его изменение не является правкой записей.
+    const programmerForm = document.getElementById('programmerForm');
+    const MSG_CONFIRM_SWITCH = programmerForm.dataset.msgConfirmSwitch || '';
+    const MSG_ERR_TEMP_TIME = programmerForm.dataset.msgErrTempTime || '';
+    const MSG_ERR_CONST_MIN_MAX = programmerForm.dataset.msgErrConstMinMax || '';
+
     let programmerDirty = false;
-    document.getElementById('programmerForm').addEventListener('input', (e) => {
+    programmerForm.addEventListener('input', (e) => {
         if (e.target.id !== 'week_mode') {
             programmerDirty = true;
         }
     });
 
     function switchWeekMode(select) {
-        if (programmerDirty && !confirm('Есть несохранённые изменения. Переключить режим без сохранения?')) {
+        if (programmerDirty && !confirm(MSG_CONFIRM_SWITCH)) {
             select.value = select.dataset.current;
             return;
         }
@@ -193,14 +199,12 @@
         const constInputs = blockConst.querySelectorAll('input:not([type="checkbox"])');
         const weekInputs = blockWeek.querySelectorAll('select, input:not([type="checkbox"]), button');
 
-        // Взаимоисключение базовых режимов (Постоянно и По неделе)
         if (changedSource === 'const' && chkConst.checked) {
             chkWeek.checked = false;
         } else if (changedSource === 'week' && chkWeek.checked) {
             chkConst.checked = false;
         }
 
-        // Блок Временно
         if (!chkTemp.checked) {
             blockTemp.classList.add('disabled-block');
             tempInputs.forEach(input => input.disabled = true);
@@ -209,7 +213,6 @@
             tempInputs.forEach(input => input.disabled = false);
         }
 
-        // Блок Постоянно: сереет, если флаг не взведен ИЛИ если активен временный режим
         if (!chkConst.checked || chkTemp.checked) {
             blockConst.classList.add('disabled-block');
             constInputs.forEach(input => input.disabled = true);
@@ -218,18 +221,13 @@
             constInputs.forEach(input => input.disabled = false);
         }
 
-        // Блок По неделе: сереет, если флаг не взведен ИЛИ если активен временный режим
         if (!chkWeek.checked || chkTemp.checked) {
             blockWeek.classList.add('disabled-block');
             weekInputs.forEach(input => input.disabled = true);
         } else {
             blockWeek.classList.remove('disabled-block');
             weekInputs.forEach(input => {
-                if (input.getAttribute('data-locked') === 'true') {
-                    input.disabled = true;
-                } else {
-                    input.disabled = false;
-                }
+                input.disabled = input.getAttribute('data-locked') === 'true';
             });
         }
     }
@@ -238,27 +236,21 @@
         const chkConst = document.getElementById('flag_const');
         const chkTemp = document.getElementById('flag_temporarily');
 
-        if (chkTemp.checked) {
+        if (chkTemp.checked && chkConst.checked) {
             const timeVal = document.getElementById('temporarily_time').value.trim();
-            // Для временного с постоянным время обязательно
-            if (chkConst.checked) {
-                if (!timeVal || timeVal === '00:00' || timeVal === '0') {
-                    alert('Ошибка: Для временного режима с постоянным укажите время окончания.');
-                    event.preventDefault();
-                    return false;
-                }
+            if (!timeVal || timeVal === '00:00' || timeVal === '0') {
+                alert(MSG_ERR_TEMP_TIME);
+                event.preventDefault();
+                return false;
             }
-            // Для временного с недельным время может быть пустым или 00:00
         }
 
         if (chkConst.checked) {
-            const constMinVal = document.getElementById('const_min').value;
-            const constMaxVal = document.getElementById('const_max').value;
-            const constMin = parseFloat(constMinVal);
-            const constMax = parseFloat(constMaxVal);
+            const constMin = parseFloat(document.getElementById('const_min').value);
+            const constMax = parseFloat(document.getElementById('const_max').value);
 
             if (isNaN(constMin) || isNaN(constMax) || constMin >= constMax) {
-                alert('Ошибка: Значение Min (Постоянно) должно быть заполнено и строго меньше Max (Постоянно).');
+                alert(MSG_ERR_CONST_MIN_MAX);
                 event.preventDefault();
                 return false;
             }

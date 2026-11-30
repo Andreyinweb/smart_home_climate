@@ -191,15 +191,46 @@ async def init_heating_table(log_to_api: bool = False) -> None:
 def _parse_week_day(week_day: str) -> Set[int]:
     """
     Convert week_day string to a set of weekday indices (Mo=0 ... Su=6).
-    Supports single days ('Mo') and ranges ('Mo_Fr', 'Sa_Su', 'Mo_Su').
+    Supports single days ('Mo') and ranges ('Mo_Fr', 'Sa_Su', 'Mo_Su', 'Sa_Mo').
     """
     try:
         if "_" in week_day:
             start, end = week_day.split("_", 1)
-            return set(range(DAY_INDEX[start], DAY_INDEX[end] + 1))
+            i, j = DAY_INDEX[start], DAY_INDEX[end]
+            if i <= j:
+                return set(range(i, j + 1))
+            return set(range(i, 7)) | set(range(0, j + 1))
         return {DAY_INDEX[week_day]}
     except KeyError:
         return set()
+
+
+def _assign_week_next_ids(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Populate `next_id` on programmer_week rows per week_mode in canonical sequence."""
+    by_mode: Dict[str, List[Dict[str, Any]]] = {}
+    for rec in records:
+        mode = str(rec.get("week_mode") or "week")
+        by_mode.setdefault(mode, []).append(rec)
+
+    updated: List[Dict[str, Any]] = []
+    for mode, mode_rows in by_mode.items():
+        allowed_days = settings.days_week_mode.get(mode, [])
+        mode_rows.sort(
+            key=lambda r: (
+                allowed_days.index(r.get("week_day"))
+                if r.get("week_day") in allowed_days
+                else len(allowed_days),
+                str(r.get("week_time", "")),
+                int(r.get("id", 0)),
+            )
+        )
+        n = len(mode_rows)
+        for idx, row in enumerate(mode_rows):
+            next_row = mode_rows[(idx + 1) % n]
+            if row.get("next_id") != next_row["id"]:
+                row["next_id"] = next_row["id"]
+                updated.append(row)
+    return updated
 
 
 def _calc_heating_schedule_fields(
@@ -240,7 +271,7 @@ def _calc_heating_schedule_fields(
     if not cycle_points:
         return None
 
-    cycle_points.sort(key=lambda point: point[0])
+    cycle_points.sort(key=lambda point: (point[0], int(point[1].get("id", 0))))
     past = [point for point in cycle_points if point[0] <= now]
     future = [point for point in cycle_points if point[0] > now]
 
@@ -259,8 +290,11 @@ def _calc_heating_schedule_fields(
     }
 
 
-def _build_default_week_schedule(now_datetime_str: str) -> List[Dict[str, Any]]:
-    """Build initial programmer_week schedule rows starting at id=1."""
+def _build_default_week_schedule(
+    now_datetime_str: str,
+    name_id: Optional[int] = None,
+) -> List[Dict[str, Any]]:
+    """Build initial programmer_week schedule rows starting at id=1 with prelinked next_id."""
     target = settings.target_temperature
 
     base_schedule = [
@@ -277,6 +311,8 @@ def _build_default_week_schedule(now_datetime_str: str) -> List[Dict[str, Any]]:
     records: List[Dict[str, Any]] = [
         {
             "id": item["id"],
+            "next_id": None,
+            "name_id": name_id,
             "week_mode": "week",
             "week_day": "Mo_Su",
             "week_time": item["week_time"],
@@ -288,17 +324,19 @@ def _build_default_week_schedule(now_datetime_str: str) -> List[Dict[str, Any]]:
 
     # Use the first and last daily intervals as defaults for other week modes.
     two_elements = [sorted_schedule[0], sorted_schedule[-1]]
-    next_id = sorted_schedule[-1]["id"]
+    next_row_id = sorted_schedule[-1]["id"]
 
     for week_mode_item, day_list in settings.days_week_mode.items():
         if week_mode_item == "week":
             continue
         for day_item in day_list:
             for item in two_elements:
-                next_id += 1
+                next_row_id += 1
                 records.append(
                     {
-                        "id": next_id,
+                        "id": next_row_id,
+                        "next_id": None,
+                        "name_id": name_id,
                         "week_mode": week_mode_item,
                         "week_day": day_item,
                         "week_time": item["week_time"],
@@ -307,12 +345,33 @@ def _build_default_week_schedule(now_datetime_str: str) -> List[Dict[str, Any]]:
                     }
                 )
 
+    _assign_week_next_ids(records)
     return records
+
+
+async def _resolve_default_temp_sensor_id(log_to_api: bool = False) -> Optional[int]:
+    """Resolve primary indoor temperature sensor id from name_sensor."""
+    sensors = await crud.get(
+        "name_sensor",
+        where={"enabled": 1},
+        order_col="sort_order",
+        order_asc=True,
+        log_to_api=log_to_api,
+    )
+    sensors.sort(key=lambda r: (int(r.get("sort_order", 0) or 0), int(r["id"])))
+    indoor = [s for s in sensors if int(s["id"]) >= 2]
+    chosen = (
+        next((s for s in indoor if s.get("role") == "temperature"), None)
+        or next((s for s in indoor if s.get("role") == "temperature_humidity"), None)
+        or next((s for s in indoor if int(s["id"]) == 2), None)
+        or (indoor[0] if indoor else None)
+    )
+    return int(chosen["id"]) if chosen else None
 
 
 async def init_programmer_week_table(log_to_api: bool = False) -> None:
     """
-    Initialize programmer_week (starting at id=1 without a system row)
+    Initialize programmer_week (starting at id=1 without a system row, with prelinked next_id)
     and update heating_table (id=1) with week_mode, now_id, next_id, and period_end.
     """
     now = datetime.now()
@@ -327,7 +386,8 @@ async def init_programmer_week_table(log_to_api: bool = False) -> None:
         work_log.info(
             "[DB Init] Table 'programmer_week' is empty. Seeding default schedule starting at id=1..."
         )
-        schedule_rows = _build_default_week_schedule(now_str)
+        main_sensor_id = await _resolve_default_temp_sensor_id(log_to_api=log_to_api)
+        schedule_rows = _build_default_week_schedule(now_str, name_id=main_sensor_id)
         all_success = (
             await crud.upsert(
                 "programmer_week", schedule_rows, pk_col="id", log_to_api=log_to_api
@@ -336,8 +396,16 @@ async def init_programmer_week_table(log_to_api: bool = False) -> None:
         )
     else:
         work_log.info(
-            "[DB Init] Table 'programmer_week' already contains schedule rows. Recalculating active interval..."
+            "[DB Init] Table 'programmer_week' already contains schedule rows. Checking links and active interval..."
         )
+        schedule_rows = [dict(r) for r in schedule_rows]
+        changed_links = _assign_week_next_ids(schedule_rows)
+        if changed_links:
+            for r in changed_links:
+                r["updated_at"] = now_str
+            await crud.upsert(
+                "programmer_week", changed_links, pk_col="id", log_to_api=log_to_api
+            )
 
     heating_rows = await crud.get("heating_table", pk=1, log_to_api=log_to_api)
     current_mode = heating_rows[0].get("week_mode") if heating_rows else None

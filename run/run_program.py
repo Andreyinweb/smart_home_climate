@@ -576,6 +576,9 @@ PROGRAMMER_WEEK_TABLE = [
     # Row id (program number).
     # Ідентифікатор рядка (номер програми).
     "id INTEGER PRIMARY KEY",
+    # Next row id in the schedule chain.
+    # Ідентифікатор наступного рядка в ланцюжку розкладу.
+    "next_id INTEGER",
     # Sensor name id.
     # Ідентифікатор назви датчика.
     "name_id INTEGER",
