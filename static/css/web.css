@@ -196,6 +196,11 @@ table.t.vt td{font-variant-numeric:tabular-nums}
 .foot b{font-weight:500}
 
 /* Programmer: mode blocks, inputs, schedule */
+.prog-split{display:grid;grid-template-columns:1fr 1fr;gap:.5rem}
+.sensor-bar{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr) minmax(0,.6fr);gap:.375rem;align-items:end}
+.inp-ro{opacity:.85;cursor:default}
+@media (max-width:440px){.sensor-bar{grid-template-columns:1fr 1fr}.sensor-bar .sensor-main{grid-column:1/-1}}
+
 .mode-head{display:flex;align-items:center;justify-content:space-between;gap:.5rem;margin-bottom:.375rem}
 .mode{display:flex;align-items:center;gap:.5rem;font-size:.8125rem;font-weight:500;cursor:pointer}
 .mode input{width:1.125rem;height:1.125rem;accent-color:var(--accent);cursor:pointer}
@@ -211,16 +216,18 @@ table.t.vt td{font-variant-numeric:tabular-nums}
 .check-field input{width:1.125rem;height:1.125rem;accent-color:var(--accent);cursor:pointer}
 .disabled-block{opacity:.45}
 
-.day-head{margin:.375rem 0 .125rem}
 .empty{padding:.25rem 0}
-table.t.wk th:nth-child(1){width:32%}
-table.t.wk th:nth-child(2){width:28%}
-table.t.wk th:nth-child(3){width:26%}
-table.t.wk th:nth-child(4){width:14%}
+table.t.wk th:nth-child(1){width:28%}
+table.t.wk th:nth-child(2){width:22%}
+table.t.wk th:nth-child(3){width:16%;text-align:center}
+table.t.wk th:nth-child(4){width:22%}
+table.t.wk th:nth-child(5){width:12%}
 table.t.wk td{padding:.1875rem .1875rem .1875rem 0}
 table.t.wk td:last-child{padding-right:0}
 table.t.wk .inp{padding:.25rem .3125rem;font-size:.75rem}
+.wk-dur{display:block;text-align:center;font-size:.75rem;font-variant-numeric:tabular-nums;color:var(--label)}
 tr.active-row td{background:var(--ok-bg)}
+tr.active-row .wk-dur{color:var(--text);font-weight:500}
 
 .btn-del{display:flex;align-items:center;justify-content:center;width:1.625rem;height:1.625rem;
   margin:0 auto;border:0;border-radius:50%;background:var(--bad-bg);color:var(--bad-text);cursor:pointer}

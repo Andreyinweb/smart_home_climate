@@ -102,6 +102,92 @@ class Programmer:
         )
         return self._canonical_sort_records(week_mode, records)
 
+    @staticmethod
+    def _parse_hhmm_minutes(time_str: Optional[str]) -> Optional[int]:
+        """Parse 'HH:MM' into total minutes since 00:00."""
+        try:
+            parts = str(time_str or "").strip().split(":")
+            hours = int(parts[0])
+            minutes = int(parts[1]) if len(parts) > 1 else 0
+            if 0 <= hours < 24 and 0 <= minutes < 60:
+                return hours * 60 + minutes
+        except (ValueError, IndexError):
+            pass
+        return None
+
+    @staticmethod
+    def _day_bounds(week_day: Optional[str]) -> Tuple[int, int]:
+        """Return (first_weekday_idx, last_weekday_idx) for a week_day token."""
+        value = str(week_day or "").strip()
+        if "_" in value:
+            start_s, end_s = value.split("_", 1)
+            if start_s in WEEK_DAYS and end_s in WEEK_DAYS:
+                return WEEK_DAYS.index(start_s), WEEK_DAYS.index(end_s)
+        elif value in WEEK_DAYS:
+            idx = WEEK_DAYS.index(value)
+            return idx, idx
+        return 0, 6
+
+    @classmethod
+    def compute_week_durations(
+        cls, mode_records: List[Dict[str, Any]], week_mode: str
+    ) -> Dict[int, str]:
+        """
+        Compute cyclic duration ('HH:MM') for each programmer_week row using its `next_id`.
+        Falls back to canonical cyclic successor when `next_id` is missing.
+        """
+        n = len(mode_records)
+        if n == 0:
+            return {}
+
+        by_id = {int(r["id"]): r for r in mode_records if r.get("id") is not None}
+        durations: Dict[int, str] = {}
+
+        for idx, row in enumerate(mode_records):
+            row_id = int(row["id"])
+            t_curr = cls._parse_hhmm_minutes(row.get("week_time"))
+            if t_curr is None:
+                durations[row_id] = "—"
+                continue
+
+            if n == 1:
+                total_min = 7 * 1440 if week_mode == "day" else 1440
+                durations[row_id] = f"{total_min // 60:02d}:{total_min % 60:02d}"
+                continue
+
+            next_id_raw = row.get("next_id")
+            next_row = (
+                by_id.get(int(next_id_raw))
+                if next_id_raw is not None and int(next_id_raw) in by_id
+                else mode_records[(idx + 1) % n]
+            )
+            t_next = cls._parse_hhmm_minutes(next_row.get("week_time"))
+            if t_next is None:
+                durations[row_id] = "—"
+                continue
+
+            if week_mode == "day":
+                d_curr, _ = cls._day_bounds(row.get("week_day"))
+                d_next, _ = cls._day_bounds(next_row.get("week_day"))
+                diff = ((d_next * 1440 + t_next) - (d_curr * 1440 + t_curr)) % (7 * 1440)
+                if diff == 0:
+                    diff = 7 * 1440
+            elif week_mode == "week" or row.get("week_day") == next_row.get("week_day"):
+                diff = (t_next - t_curr) % 1440
+                if diff == 0:
+                    diff = 1440
+            else:
+                _, last_curr = cls._day_bounds(row.get("week_day"))
+                first_next, _ = cls._day_bounds(next_row.get("week_day"))
+                day_delta = (first_next - last_curr) % 7
+                diff = day_delta * 1440 + (t_next - t_curr)
+                if diff <= 0:
+                    diff += 7 * 1440
+
+            durations[row_id] = f"{diff // 60:02d}:{diff % 60:02d}"
+
+        return durations
+
     async def _relink_week_mode_rows(self, week_mode: str) -> List[Dict[str, Any]]:
         """
         Recompute and persist `next_id` on every programmer_week row of `week_mode`.
@@ -127,7 +213,7 @@ class Programmer:
                 )
 
         if to_update:
-            await db.upsert("programmer_week", to_update, pk_col="id", log_to_api=False)
+            await db.update("programmer_week", to_update, pk_col="id", log_to_api=False)
             logger.debug(
                 f"[_relink_week_mode_rows] Updated next_id on {len(to_update)} rows for mode '{week_mode}'."
             )
@@ -351,6 +437,8 @@ class Programmer:
         sys_settings = await get_settings_db()
         programmer_mode = getattr(sys_settings, "programmer_mode", "PROGRAMMER_CONST")
         now = datetime.now()
+
+        await self._process_programmer_humidity()
 
         if programmer_mode == "PROGRAMMER_CONST":
             await self._process_programmer_const()
@@ -610,7 +698,7 @@ class Programmer:
                 "week_temperature": w_temp,
                 "updated_at": now_str,
             }
-            await db.upsert("programmer_week", [data], pk_col="id", log_to_api=False)
+            await db.update("programmer_week", [data], pk_col="id", log_to_api=False)
 
         # Deduplicate rows sharing (week_mode, week_day, week_time) within updated modes.
         for week_mode in updated_modes:
@@ -723,6 +811,160 @@ class Programmer:
     # Applying target thresholds to heating_table
     # ------------------------------------------------------------------
 
+    async def save_programmer_humidity(
+        self,
+        humidity_min: float,
+        humidity_max: float,
+        humidity_programmer: bool,
+    ) -> bool:
+        """Persist humidity bounds in programmer_humidity_const & heating_table and flag in settings_table."""
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        await db.upsert(
+            "programmer_humidity_const",
+            [
+                {
+                    "id": 1,
+                    "humidity_min": humidity_min,
+                    "humidity_max": humidity_max,
+                    "updated_at": now_str,
+                }
+            ],
+            pk_col="id",
+            log_to_api=False,
+        )
+        await db.upsert(
+            "heating_table",
+            [
+                {
+                    "id": 1,
+                    "humidity_min": humidity_min,
+                    "humidity_max": humidity_max,
+                    "updated_at": now_str,
+                }
+            ],
+            pk_col="id",
+            log_to_api=False,
+        )
+        await db.upsert(
+            "settings_table",
+            [{"id": 1, "humidity_programmer": bool(humidity_programmer)}],
+            pk_col="id",
+            log_to_api=False,
+        )
+        return True
+
+    async def select_primary_sensor(self, sensor_id: int, target_kind: str) -> bool:
+        """
+        Assign primary 'temperature' or 'humidity' role to an active indoor sensor (id >= 2)
+        while preserving combined 'temperature_humidity' roles cleanly:
+        - temperature selection: old temperature -> monitor, old temperature_humidity -> humidity;
+          selected sensor -> temperature_humidity (if it was humidity/temperature_humidity) else temperature.
+        - humidity selection: old humidity -> monitor, old temperature_humidity -> temperature;
+          selected sensor -> temperature_humidity (if it was temperature/temperature_humidity) else humidity.
+        """
+        if target_kind not in ("temperature", "humidity") or sensor_id < 2:
+            return False
+
+        sensors = await db.get(
+            "name_sensor", start=1, order_col="id", order_asc=True, log_to_api=False
+        )
+        target_row = next(
+            (s for s in sensors if int(s["id"]) == sensor_id and bool(s.get("enabled", 1))),
+            None,
+        )
+        if not target_row:
+            logger.warning(
+                f"[select_primary_sensor] Active indoor sensor id={sensor_id} not found."
+            )
+            return False
+
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        updates: List[Dict[str, Any]] = []
+
+        for s in sensors:
+            sid = int(s["id"])
+            if sid < 2:
+                continue
+            cur_role = str(s.get("role") or "monitor")
+            new_role = cur_role
+
+            if target_kind == "temperature":
+                if sid == sensor_id:
+                    new_role = (
+                        "temperature_humidity"
+                        if cur_role in ("humidity", "temperature_humidity")
+                        else "temperature"
+                    )
+                else:
+                    if cur_role == "temperature":
+                        new_role = "monitor"
+                    elif cur_role == "temperature_humidity":
+                        new_role = "humidity"
+            else:
+                if sid == sensor_id:
+                    new_role = (
+                        "temperature_humidity"
+                        if cur_role in ("temperature", "temperature_humidity")
+                        else "humidity"
+                    )
+                else:
+                    if cur_role == "humidity":
+                        new_role = "monitor"
+                    elif cur_role == "temperature_humidity":
+                        new_role = "temperature"
+
+            if new_role != cur_role:
+                updates.append({"id": sid, "role": new_role, "updated_at": now_str})
+
+        if updates:
+            await db.update("name_sensor", updates, pk_col="id", log_to_api=False)
+            logger.info(
+                f"[select_primary_sensor] Updated roles for {target_kind} sensor_id={sensor_id}: {updates}"
+            )
+
+        if target_kind == "temperature":
+            week_rows = await db.get("programmer_week", start=1, log_to_api=False)
+            week_updates = [
+                {"id": r["id"], "name_id": sensor_id, "updated_at": now_str}
+                for r in week_rows
+                if r.get("name_id") != sensor_id
+            ]
+            if week_updates:
+                await db.update("programmer_week", week_updates, pk_col="id", log_to_api=False)
+
+        return True
+
+    async def _process_programmer_humidity(self) -> bool:
+        """Sync programmer_humidity_const (id=1) bounds into heating_table (id=1)."""
+        rows = await db.get("programmer_humidity_const", pk=1, pk_col="id", log_to_api=False)
+        record = rows[0] if rows else None
+        if (
+            not record
+            or record.get("humidity_min") is None
+            or record.get("humidity_max") is None
+        ):
+            logger.warning(
+                "Row id=1 not found in programmer_humidity_const.",
+                extra={"i18n_key": "log.prog_no_humi_const"},
+            )
+            return False
+
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        await db.upsert(
+            "heating_table",
+            [
+                {
+                    "id": 1,
+                    "humidity_min": record["humidity_min"],
+                    "humidity_max": record["humidity_max"],
+                    "updated_at": now_str,
+                }
+            ],
+            pk_col="id",
+            log_to_api=False,
+        )
+        return True
+
     async def _process_programmer_const(self) -> bool:
         rows = await db.get("programmer_const", pk=1, pk_col="id", log_to_api=False)
         record = rows[0] if rows else None
@@ -804,3 +1046,4 @@ class Programmer:
         await db.upsert("heating_table", [heating_data], pk_col="id", log_to_api=False)
         logger.debug(f"[{caller}] Updated heating_table thresholds: {heating_data}")
         return True
+        

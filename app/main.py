@@ -59,6 +59,20 @@ def _select_main_temp_sensor_id(sensors: list[dict]) -> int | None:
     return int(chosen["id"]) if chosen else None
 
 
+def _select_main_humi_sensor_id(
+    sensors: list[dict], fallback_temp_id: int | None = None
+) -> int | None:
+    """Pick the primary indoor humidity sensor id by role (humidity -> temperature_humidity -> temp_id)."""
+    indoor = [s for s in sensors if int(s["id"]) >= 2]
+    chosen = (
+        next((s for s in indoor if s.get("role") == "humidity"), None)
+        or next((s for s in indoor if s.get("role") == "temperature_humidity"), None)
+    )
+    if chosen is not None:
+        return int(chosen["id"])
+    return fallback_temp_id
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     work_log = logging.getLogger("climat_app.main")
@@ -176,10 +190,21 @@ async def lifespan(app: FastAPI):
                     )
 
                     temp_id = _select_main_temp_sensor_id(active_sensors)
+                    humi_id = _select_main_humi_sensor_id(
+                        active_sensors, fallback_temp_id=temp_id
+                    )
                     main_temp = (
                         sensor_record.get(f"temp_{temp_id}")
                         if temp_id is not None
                         else None
+                    )
+                    main_humi = (
+                        sensor_record.get(f"humi_{humi_id}")
+                        if humi_id is not None
+                        else None
+                    )
+                    humi_prog_enabled = bool(
+                        getattr(sys_settings, "humidity_programmer", False)
                     )
 
                     # Automatic heating control (errors propagate to the outer cycle handler;
@@ -187,9 +212,13 @@ async def lifespan(app: FastAPI):
                     try:
                         # 1. Programmer evaluation
                         await programmer.evaluate()
-                        # 2. Start/stop threshold check
+                        # 2. Start/stop threshold check (temperature + optional humidity demand)
                         if main_temp is not None:
-                            await heating_ctrl.check_temperature(main_temp)
+                            await heating_ctrl.check_temperature(
+                                main_temp,
+                                humidity=main_humi,
+                                humidity_programmer=humi_prog_enabled,
+                            )
                         # 3. Safety min/max limits
                         await heating_ctrl.min_max_temperature(
                             sensor_record, temp_sensor_id=temp_id

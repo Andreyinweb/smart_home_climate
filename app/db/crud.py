@@ -3,13 +3,14 @@
 """
 Universal SQLite data access layer.
 
-Five functions work with any table. Behavior is determined by the passed
+Six functions work with any table. Behavior is determined by the passed
 parameters. Each function has a synchronous core (`*_sync`) and an async
 wrapper built on top of it via `asyncio.to_thread`.
 
 Public interface:
 - get(table, pk=None, pk_col="id", where=None, start=None, stop=None, order_col=None, order_asc=True, limit=None, offset=None, conn=None, log_to_api=False) -> List[Dict[str, Any]]: Select rows. Always returns a list of dicts.
 - upsert(table, rows, pk_col="id", conn=None, log_to_api=False) -> int: Insert or update a list of rows. Returns the number of affected rows.
+- update(table, rows, pk_col="id", conn=None, log_to_api=False) -> int: Update existing rows only (no INSERT). Returns the number of updated rows.
 - delete(table, pk=None, pk_col="id", where=None, conn=None, log_to_api=False) -> int: Delete by key, list of keys, or condition. Returns the number of deleted rows.
 - add_columns(table, columns, conn=None, log_to_api=False) -> Union[List[str], bool]: Add missing columns to a table. Returns a list of added column names, or False if nothing was added.
 - query(sql, params=(), conn=None, log_to_api=False) -> List[Dict[str, Any]]: Any SQL statement (queries live in app/db/queries.py).
@@ -275,6 +276,63 @@ def upsert_sync(
     return count
 
 
+def update_sync(
+    table: str,
+    rows: List[Dict[str, Any]],
+    pk_col: str = "id",
+    conn: Optional[sqlite3.Connection] = None,
+    log_to_api: bool = False,
+) -> int:
+    """
+    Synchronously update EXISTING rows by pk_col (plain UPDATE, never INSERT).
+
+    Unlike upsert, rows that are missing in the table are skipped, and NOT NULL
+    columns that are not passed are irrelevant. Each dict must contain pk_col
+    and at least one more column; all dicts must have the same set of keys.
+    All rows are written by one executemany (one transaction).
+
+    :param table: Table name.
+    :param rows: List of {column: value} dicts, each with pk_col.
+    :param pk_col: Column used in WHERE.
+    :param conn: External connection for a shared transaction.
+    :param log_to_api: Use api_log (True) or work_log (False).
+    :return: Number of updated rows (0 if rows is empty).
+    :raises TypeError: If rows is not a list of dicts.
+    :raises ValueError: If pk_col is missing, there is nothing to update,
+        or dicts have mismatched column sets.
+    """
+    logger = _logger(log_to_api)
+    if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+        raise TypeError("rows must be a list of dicts.")
+    if not rows:
+        return 0
+
+    table = _check_identifier(table)
+    pk = _check_identifier(pk_col)
+    cols = list(rows[0].keys())
+    for name in cols:
+        _check_identifier(name)
+    if pk not in cols:
+        raise ValueError(f"Each dict in rows must contain pk_col '{pk}'.")
+    if any(set(r.keys()) != set(cols) for r in rows):
+        raise ValueError("All dicts in rows must have the same set of keys.")
+    set_cols = [c for c in cols if c != pk]
+    if not set_cols:
+        raise ValueError("Nothing to update: only pk_col was passed.")
+
+    set_str = ", ".join(f"{c} = :{c}" for c in set_cols)
+    sql = f"UPDATE {table} SET {set_str} WHERE {pk} = :{pk};"
+
+    with _use_conn(conn) as c:
+        count = c.executemany(sql, rows).rowcount
+    if count < len(rows):
+        logger.warning(
+            f"update '{table}': {len(rows) - count} of {len(rows)} rows not found, skipped."
+        )
+    logger.debug(f"update '{table}': {count} rows.")
+    return count
+
+
 def delete_sync(
     table: str,
     pk: Any = None,
@@ -441,6 +499,17 @@ async def upsert(
 ) -> int:
     """Async wrapper over upsert_sync (same parameters and behavior)."""
     return await asyncio.to_thread(upsert_sync, table, rows, pk_col, conn, log_to_api)
+
+
+async def update(
+    table: str,
+    rows: List[Dict[str, Any]],
+    pk_col: str = "id",
+    conn: Optional[sqlite3.Connection] = None,
+    log_to_api: bool = False,
+) -> int:
+    """Async wrapper over update_sync (same parameters and behavior)."""
+    return await asyncio.to_thread(update_sync, table, rows, pk_col, conn, log_to_api)
 
 
 async def delete(

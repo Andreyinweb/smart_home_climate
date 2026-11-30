@@ -9,73 +9,92 @@
         <h2 class="card-title">⏱️ {{ t('prog.header') }}</h2>
     </div>
 
-    <!-- Current sensor and time state -->
+    <!-- Primary indoor temperature sensor selector + current state -->
     <div class="programmer-block">
-        <div class="section-title">{{ t('prog.current_state') }}</div>
+        <div class="sensor-bar">
+            <div class="sensor-field">
+                <label for="temp_sensor_select">{{ t('prog.temp_sensor') }}</label>
+                <select id="temp_sensor_select" class="select-blue" onchange="selectSensor('tempSensorForm', 'temp_sensor_target', this, 'temp_sensor_room', 'temp_sensor_branch')">
+                    {% for s in indoor_sensors %}
+                    <option value="{{ s.id }}" data-room="{{ s.room }}" data-branch="{{ s.branch }}" {% if s.id == main_sensor_id %}selected{% endif %}>{{ s.name }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="sensor-field">
+                <label for="temp_sensor_room">{{ t('prog.room') }}</label>
+                <input type="text" id="temp_sensor_room" class="input-ro" value="{{ main_sensor_room }}" readonly tabindex="-1">
+            </div>
+            <div class="sensor-field">
+                <label for="temp_sensor_branch">{{ t('prog.branch') }}</label>
+                <input type="text" id="temp_sensor_branch" class="input-ro" value="{{ main_sensor_branch }}" readonly tabindex="-1">
+            </div>
+        </div>
         <table class="programmer-table">
             <tr>
                 <td><strong>{{ t('prog.day_time') }}</strong></td>
                 <td>
                     <span class="val-highlight">{{ current_dow if current_dow else '—' }} {{ current_time if current_time else '—' }}</span>
                 </td>
-            </tr>
-            <tr>
                 <td><strong>{{ main_sensor_name if main_sensor_name else t('hdr.temp_sensor') }}</strong></td>
                 <td>
-                    <span class="val-highlight">{{ "%.1f"|format(now_temperature) if now_temperature is defined and now_temperature is not none else '—' }} °C</span>
+                    <span class="val-highlight">{{ '%.1f'|format(now_temperature) if now_temperature is defined and now_temperature is not none else '—' }} °C</span>
                 </td>
             </tr>
         </table>
     </div>
 
     <form action="/api/programmer/update" method="post" id="programmerForm" onsubmit="return validateForm(event)"
+          data-week-mode="{{ week_mode }}"
+          data-allowed-days="{{ allowed_days|join(',') }}"
           data-msg-confirm-switch="{{ t('prog.confirm_switch') }}"
           data-msg-err-temp-time="{{ t('prog.err_temp_time') }}"
           data-msg-err-const-min-max="{{ t('prog.err_const_min_max') }}">
-        <!-- Temporary mode -->
-        <div class="programmer-block" id="block_temporarily">
-            <div class="section-title">
-                <span>
-                    <input type="checkbox" id="flag_temporarily" name="flag_temporarily" class="checkbox-lg" {% if flag_temporarily %}checked{% endif %} onchange="toggleMode('temporarily')"> {{ t('prog.temporarily') }}
-                </span>
-            </div>
-            <table class="programmer-table">
-                <tr>
-                    <td><strong>{{ t('prog.temp_short') }}</strong></td>
-                    <td>
-                        <input type="number" id="temporarily_temp" name="temporarily_temp" value="{{ '%.1f'|format(temporarily_temp) if temporarily_temp is defined and temporarily_temp is not none else '20.0' }}" step="0.1" min="15.0" max="30.0" class="input-blue input-w-90">
-                    </td>
-                </tr>
-                <tr>
-                    <td><strong>{{ t('prog.time') }}</strong></td>
-                    <td>
-                        <input type="time" id="temporarily_time" name="temporarily_time" value="{{ temporarily_time if temporarily_time else '' }}" class="input-blue input-w-110">
-                    </td>
-                </tr>
-            </table>
-        </div>
 
-        <!-- Constant mode -->
-        <div class="programmer-block" id="block_const">
-            <div class="section-title">
-                <span>
-                    <input type="checkbox" id="flag_const" name="flag_const" class="checkbox-lg" {% if flag_const %}checked{% endif %} onchange="toggleMode('const')"> {{ t('prog.const') }}
-                </span>
+        <!-- Temporary + Constant (50% / 50%) -->
+        <div class="prog-split">
+            <div class="programmer-block" id="block_temporarily">
+                <div class="section-title">
+                    <span>
+                        <input type="checkbox" id="flag_temporarily" name="flag_temporarily" class="checkbox-lg" {% if flag_temporarily %}checked{% endif %} onchange="toggleMode('temporarily')"> {{ t('prog.temporarily') }}
+                    </span>
+                </div>
+                <table class="programmer-table">
+                    <tr>
+                        <td><strong>{{ t('prog.temp_short') }}</strong></td>
+                        <td>
+                            <input type="number" id="temporarily_temp" name="temporarily_temp" value="{{ '%.1f'|format(temporarily_temp) if temporarily_temp is defined and temporarily_temp is not none else '20.0' }}" step="0.1" min="15.0" max="30.0" class="input-blue input-w-90">
+                        </td>
+                    </tr>
+                    <tr>
+                        <td><strong>{{ t('prog.time') }}</strong></td>
+                        <td>
+                            <input type="time" id="temporarily_time" name="temporarily_time" value="{{ temporarily_time if temporarily_time else '' }}" class="input-blue input-w-110">
+                        </td>
+                    </tr>
+                </table>
             </div>
-            <table class="programmer-table">
-                <tr>
-                    <td><strong>{{ t('prog.min') }}</strong></td>
-                    <td>
-                        <input type="number" id="const_min" name="const_min" value="{{ '%.1f'|format(const_min) if const_min is defined and const_min is not none else '18.0' }}" step="0.1" min="15.0" max="30.0" class="input-blue input-w-90">
-                    </td>
-                </tr>
-                <tr>
-                    <td><strong>{{ t('prog.max') }}</strong></td>
-                    <td>
-                        <input type="number" id="const_max" name="const_max" value="{{ '%.1f'|format(const_max) if const_max is defined and const_max is not none else '24.0' }}" step="0.1" min="15.0" max="30.0" class="input-blue input-w-90">
-                    </td>
-                </tr>
-            </table>
+
+            <div class="programmer-block" id="block_const">
+                <div class="section-title">
+                    <span>
+                        <input type="checkbox" id="flag_const" name="flag_const" class="checkbox-lg" {% if flag_const %}checked{% endif %} onchange="toggleMode('const')"> {{ t('prog.const') }}
+                    </span>
+                </div>
+                <table class="programmer-table">
+                    <tr>
+                        <td><strong>{{ t('prog.min') }}</strong></td>
+                        <td>
+                            <input type="number" id="const_min" name="const_min" value="{{ '%.1f'|format(const_min) if const_min is defined and const_min is not none else '18.0' }}" step="0.1" min="15.0" max="30.0" class="input-blue input-w-90">
+                        </td>
+                    </tr>
+                    <tr>
+                        <td><strong>{{ t('prog.max') }}</strong></td>
+                        <td>
+                            <input type="number" id="const_max" name="const_max" value="{{ '%.1f'|format(const_max) if const_max is defined and const_max is not none else '24.0' }}" step="0.1" min="15.0" max="30.0" class="input-blue input-w-90">
+                        </td>
+                    </tr>
+                </table>
+            </div>
         </div>
 
         <!-- Weekly programmer mode -->
@@ -93,57 +112,50 @@
             </div>
 
             {% if week_records %}
-                {% for group in grouped_records %}
-                <div class="day-block">
-                    <div class="day-block-header">
-                        📅 {{ t('prog.days_group', day=group.day_label) }}
-                    </div>
-                    {% if group.records %}
-                    <table class="programmer-table">
-                        <thead>
-                            <tr>
-                                <th>{{ t('prog.col_day') }}</th>
-                                <th>{{ t('prog.col_time') }}</th>
-                                <th>{{ t('prog.col_temp') }}</th>
-                                <th class="th-action"></th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {% for row in group.records %}
-                            <tr class="{% if flag_week and active_row_id is not none and row.id == active_row_id %}active-row{% endif %}">
-                                <td>
-                                    <input type="hidden" name="week_ids" value="{{ row.id }}">
-                                    {% if week_mode == 'week' %}
-                                        <select class="select-blue select-compact" disabled data-locked="true">
-                                            <option value="Mo_Su" selected>{{ t('wday.Mo_Su') }}</option>
-                                        </select>
-                                        <input type="hidden" name="week_days" value="Mo_Su">
-                                    {% else %}
-                                        <select name="week_days" class="select-blue select-compact">
-                                            {% for d in allowed_days %}
-                                                <option value="{{ d }}" {% if d == row.week_day %}selected{% endif %}>{{ t('wday.' ~ d) }}</option>
-                                            {% endfor %}
-                                        </select>
-                                    {% endif %}
-                                </td>
-                                <td>
-                                    <input type="time" name="week_times" value="{{ row.week_time }}" class="input-blue input-time-row">
-                                </td>
-                                <td>
-                                    <input type="number" name="week_temps" value="{{ '%.1f'|format(row.week_temperature) if row.week_temperature is not none else '20.0' }}" step="0.1" min="15.0" max="30.0" class="input-blue input-temp-row">
-                                </td>
-                                <td class="td-center">
-                                    <button type="submit" formaction="/api/programmer/week/delete/{{ row.id }}" class="btn-del" title="{{ t('prog.delete_row_title') }}">✖</button>
-                                </td>
-                            </tr>
-                            {% endfor %}
-                        </tbody>
-                    </table>
-                    {% else %}
-                    <div class="empty-note">{{ t('prog.no_records') }}</div>
-                    {% endif %}
-                </div>
-                {% endfor %}
+            <table class="programmer-table" id="weekTable">
+                <thead>
+                    <tr>
+                        <th>{{ t('prog.col_day') }}</th>
+                        <th>{{ t('prog.col_time') }}</th>
+                        <th>{{ t('prog.col_duration') }}</th>
+                        <th>{{ t('prog.col_temp') }}</th>
+                        <th class="th-action"></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in week_records %}
+                    <tr class="{% if flag_week and active_row_id is not none and row.id == active_row_id %}active-row{% endif %}" data-row-id="{{ row.id }}">
+                        <td>
+                            <input type="hidden" name="week_ids" value="{{ row.id }}">
+                            {% if week_mode == 'week' %}
+                                <select class="select-blue select-compact" disabled data-locked="true">
+                                    <option value="Mo_Su" selected>{{ t('wday.Mo_Su') }}</option>
+                                </select>
+                                <input type="hidden" name="week_days" value="Mo_Su">
+                            {% else %}
+                                <select name="week_days" class="select-blue select-compact" onchange="recomputeDurations()">
+                                    {% for d in allowed_days %}
+                                        <option value="{{ d }}" {% if d == row.week_day %}selected{% endif %}>{{ t('wday.' ~ d) }}</option>
+                                    {% endfor %}
+                                </select>
+                            {% endif %}
+                        </td>
+                        <td>
+                            <input type="time" name="week_times" value="{{ row.week_time }}" class="input-blue input-time-row" oninput="recomputeDurations()">
+                        </td>
+                        <td class="td-center">
+                            <span class="wk-dur">{{ row.duration_str }}</span>
+                        </td>
+                        <td>
+                            <input type="number" name="week_temps" value="{{ '%.1f'|format(row.week_temperature) if row.week_temperature is not none else '20.0' }}" step="0.1" min="15.0" max="30.0" class="input-blue input-temp-row">
+                        </td>
+                        <td class="td-center">
+                            <button type="submit" formaction="/api/programmer/week/delete/{{ row.id }}" class="btn-del" title="{{ t('prog.delete_row_title') }}">✖</button>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
             {% else %}
             <div class="empty-week">{{ t('prog.no_records_mode', mode=t('week_mode.' ~ week_mode)) }}</div>
             {% endif %}
@@ -158,17 +170,74 @@
         </div>
     </form>
 
-    <!-- Separate form for week_mode switching (nested forms are invalid HTML) -->
+    <!-- Humidity programmer block (below temperature save button) -->
+    <form action="/api/programmer/humidity/update" method="post" id="humidityForm" class="humi-card-wrap" onsubmit="return validateHumidityForm(event)"
+          data-msg-err-humi-min-max="{{ t('prog.err_humi_min_max') }}">
+        <div class="programmer-block" id="block_humidity">
+            <div class="section-title">
+                <span>
+                    <input type="checkbox" id="humidity_programmer" name="humidity_programmer" value="1" class="checkbox-lg" {% if humidity_programmer %}checked{% endif %} onchange="toggleHumidityBlock()"> {{ t('prog.humi_block') }}
+                </span>
+            </div>
+
+            <div class="sensor-bar">
+                <div class="sensor-field">
+                    <label for="humi_sensor_select">{{ t('prog.humi_sensor') }}</label>
+                    <select id="humi_sensor_select" class="select-blue" onchange="selectSensor('humiSensorForm', 'humi_sensor_target', this, 'humi_sensor_room', 'humi_sensor_branch')">
+                        {% for s in indoor_sensors %}
+                        <option value="{{ s.id }}" data-room="{{ s.room }}" data-branch="{{ s.branch }}" {% if s.id == humi_sensor_id %}selected{% endif %}>{{ s.name }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="sensor-field">
+                    <label for="humi_sensor_room">{{ t('prog.room') }}</label>
+                    <input type="text" id="humi_sensor_room" class="input-ro" value="{{ humi_sensor_room }}" readonly tabindex="-1">
+                </div>
+                <div class="sensor-field">
+                    <label for="humi_sensor_branch">{{ t('prog.branch') }}</label>
+                    <input type="text" id="humi_sensor_branch" class="input-ro" value="{{ humi_sensor_branch }}" readonly tabindex="-1">
+                </div>
+            </div>
+
+            <table class="programmer-table" id="humidity_bounds_fields">
+                <tr>
+                    <td><strong>{{ t('prog.humi_min_pct') }}</strong></td>
+                    <td>
+                        <input type="number" id="humidity_min" name="humidity_min" value="{{ '%.1f'|format(humidity_min) if humidity_min is defined and humidity_min is not none else '40.0' }}" step="0.5" min="10.0" max="95.0" class="input-blue input-w-90">
+                    </td>
+                    <td><strong>{{ t('prog.humi_max_pct') }}</strong></td>
+                    <td>
+                        <input type="number" id="humidity_max" name="humidity_max" value="{{ '%.1f'|format(humidity_max) if humidity_max is defined and humidity_max is not none else '65.0' }}" step="0.5" min="15.0" max="99.0" class="input-blue input-w-90">
+                    </td>
+                </tr>
+            </table>
+        </div>
+
+        <div class="btn-save-container">
+            <button type="submit" class="btn btn-start btn-save">{{ t('prog.save') }}</button>
+        </div>
+    </form>
+
+    <!-- Separate hidden forms for immediate mode and sensor updates -->
     <form id="weekModeForm" action="/api/programmer/week/mode" method="post" class="d-none">
         <input type="hidden" name="week_mode" id="week_mode_target">
+    </form>
+    <form id="tempSensorForm" action="/api/programmer/sensor/temperature" method="post" class="d-none">
+        <input type="hidden" name="sensor_id" id="temp_sensor_target">
+    </form>
+    <form id="humiSensorForm" action="/api/programmer/sensor/humidity" method="post" class="d-none">
+        <input type="hidden" name="sensor_id" id="humi_sensor_target">
     </form>
 </div>
 
 <script>
     const programmerForm = document.getElementById('programmerForm');
+    const humidityForm = document.getElementById('humidityForm');
     const MSG_CONFIRM_SWITCH = programmerForm.dataset.msgConfirmSwitch || '';
     const MSG_ERR_TEMP_TIME = programmerForm.dataset.msgErrTempTime || '';
     const MSG_ERR_CONST_MIN_MAX = programmerForm.dataset.msgErrConstMinMax || '';
+    const MSG_ERR_HUMI_MIN_MAX = humidityForm.dataset.msgErrHumiMinMax || '';
+    const WEEK_DAYS_ORDER = ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'];
 
     let programmerDirty = false;
     programmerForm.addEventListener('input', (e) => {
@@ -177,6 +246,18 @@
         }
     });
 
+    function selectSensor(formId, targetId, selectEl, roomId, branchId) {
+        const opt = selectEl.selectedOptions && selectEl.selectedOptions[0];
+        if (opt) {
+            const roomInp = document.getElementById(roomId);
+            const branchInp = document.getElementById(branchId);
+            if (roomInp) roomInp.value = opt.dataset.room || '—';
+            if (branchInp) branchInp.value = opt.dataset.branch || '—';
+        }
+        document.getElementById(targetId).value = selectEl.value;
+        document.getElementById(formId).submit();
+    }
+
     function switchWeekMode(select) {
         if (programmerDirty && !confirm(MSG_CONFIRM_SWITCH)) {
             select.value = select.dataset.current;
@@ -184,6 +265,106 @@
         }
         document.getElementById('week_mode_target').value = select.value;
         document.getElementById('weekModeForm').submit();
+    }
+
+    function parseTimeMinutes(str) {
+        const parts = String(str || '').trim().split(':');
+        if (parts.length < 2) return null;
+        const h = parseInt(parts[0], 10);
+        const m = parseInt(parts[1], 10);
+        if (isNaN(h) || isNaN(m) || h < 0 || h > 23 || m < 0 || m > 59) return null;
+        return h * 60 + m;
+    }
+
+    function dayBounds(token) {
+        const v = String(token || '').trim();
+        if (v.includes('_')) {
+            const [s, e] = v.split('_', 2);
+            const si = WEEK_DAYS_ORDER.indexOf(s);
+            const ei = WEEK_DAYS_ORDER.indexOf(e);
+            if (si !== -1 && ei !== -1) return [si, ei];
+        }
+        const idx = WEEK_DAYS_ORDER.indexOf(v);
+        return idx !== -1 ? [idx, idx] : [0, 6];
+    }
+
+    function formatDurationHHMM(minutes) {
+        const h = Math.floor(minutes / 60);
+        const m = minutes % 60;
+        return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0');
+    }
+
+    function recomputeDurations() {
+        const table = document.getElementById('weekTable');
+        if (!table) return;
+        const weekMode = programmerForm.dataset.weekMode || 'week';
+        const allowedDays = (programmerForm.dataset.allowedDays || 'Mo_Su').split(',');
+        const trs = Array.from(table.querySelectorAll('tbody tr'));
+        if (trs.length === 0) return;
+
+        const items = trs.map((tr) => {
+            const idInp = tr.querySelector('input[name="week_ids"]');
+            const daySelect = tr.querySelector('select[name="week_days"]');
+            const dayHidden = tr.querySelector('input[name="week_days"]');
+            const timeInp = tr.querySelector('input[name="week_times"]');
+            const durEl = tr.querySelector('.wk-dur');
+            const dayVal = daySelect ? daySelect.value : (dayHidden ? dayHidden.value : 'Mo_Su');
+            const timeStr = timeInp ? timeInp.value : '';
+            return {
+                id: parseInt(idInp ? idInp.value : '0', 10) || 0,
+                day: dayVal,
+                timeStr: timeStr,
+                minutes: parseTimeMinutes(timeStr),
+                durEl: durEl,
+            };
+        });
+
+        const sorted = items.slice().sort((a, b) => {
+            const ai = allowedDays.indexOf(a.day);
+            const bi = allowedDays.indexOf(b.day);
+            const da = ai === -1 ? allowedDays.length : ai;
+            const db = bi === -1 ? allowedDays.length : bi;
+            if (da !== db) return da - db;
+            if (a.timeStr !== b.timeStr) return a.timeStr.localeCompare(b.timeStr);
+            return a.id - b.id;
+        });
+
+        const n = sorted.length;
+        for (let i = 0; i < n; i++) {
+            const curr = sorted[i];
+            if (!curr.durEl) continue;
+            if (curr.minutes === null) {
+                curr.durEl.textContent = '—';
+                continue;
+            }
+            if (n === 1) {
+                curr.durEl.textContent = formatDurationHHMM(weekMode === 'day' ? 7 * 1440 : 1440);
+                continue;
+            }
+            const next = sorted[(i + 1) % n];
+            if (next.minutes === null) {
+                curr.durEl.textContent = '—';
+                continue;
+            }
+
+            let diff;
+            if (weekMode === 'day') {
+                const [dCurr] = dayBounds(curr.day);
+                const [dNext] = dayBounds(next.day);
+                diff = ((dNext * 1440 + next.minutes) - (dCurr * 1440 + curr.minutes)) % (7 * 1440);
+                if (diff <= 0) diff += 7 * 1440;
+            } else if (weekMode === 'week' || curr.day === next.day) {
+                diff = (next.minutes - curr.minutes) % 1440;
+                if (diff <= 0) diff += 1440;
+            } else {
+                const [, lastCurr] = dayBounds(curr.day);
+                const [firstNext] = dayBounds(next.day);
+                const dayDelta = (firstNext - lastCurr + 7) % 7;
+                diff = dayDelta * 1440 + (next.minutes - curr.minutes);
+                if (diff <= 0) diff += 7 * 1440;
+            }
+            curr.durEl.textContent = formatDurationHHMM(diff);
+        }
     }
 
     function toggleMode(changedSource) {
@@ -232,6 +413,17 @@
         }
     }
 
+    function toggleHumidityBlock() {
+        const chkHumi = document.getElementById('humidity_programmer');
+        const boundsWrap = document.getElementById('humidity_bounds_fields');
+        if (!chkHumi || !boundsWrap) return;
+        const humiOff = !chkHumi.checked;
+        boundsWrap.classList.toggle('disabled-block', humiOff);
+        boundsWrap.querySelectorAll('input').forEach((inp) => {
+            inp.disabled = humiOff;
+        });
+    }
+
     function validateForm(event) {
         const chkConst = document.getElementById('flag_const');
         const chkTemp = document.getElementById('flag_temporarily');
@@ -266,8 +458,29 @@
         return true;
     }
 
+    function validateHumidityForm(event) {
+        const minInp = document.getElementById('humidity_min');
+        const maxInp = document.getElementById('humidity_max');
+        const minWasDisabled = minInp.disabled;
+        const maxWasDisabled = maxInp.disabled;
+        minInp.disabled = false;
+        maxInp.disabled = false;
+
+        const humiMin = parseFloat(minInp.value);
+        const humiMax = parseFloat(maxInp.value);
+        if (isNaN(humiMin) || isNaN(humiMax) || humiMin >= humiMax) {
+            minInp.disabled = minWasDisabled;
+            maxInp.disabled = maxWasDisabled;
+            alert(MSG_ERR_HUMI_MIN_MAX);
+            event.preventDefault();
+            return false;
+        }
+        return true;
+    }
+
     document.addEventListener('DOMContentLoaded', function() {
         toggleMode('');
+        toggleHumidityBlock();
     });
 </script>
 {% endblock %}

@@ -548,8 +548,19 @@ class HeatingController:
 
             return True
 
-    async def check_temperature(self, temperature: float) -> Optional[bool]:
-        """Evaluate programmer start/stop hysteresis thresholds against main temperature."""
+    async def check_temperature(
+        self,
+        temperature: float,
+        humidity: Optional[float] = None,
+        humidity_programmer: Optional[bool] = None,
+    ) -> Optional[bool]:
+        """
+        Evaluate programmer start/stop thresholds against main temperature and,
+        when enabled, indoor humidity (Option A unified decision):
+        - Safety maximum_temperature blocks humidity-driven starts (handled by min_max_temperature).
+        - Start (OR): temperature <= temperature_start OR (humidity_programmer and humidity >= humidity_max).
+        - Stop (AND): temperature >= temperature_stop AND (not humidity_programmer or humidity <= humidity_min).
+        """
         rows_heating = await db.get(
             "heating_table",
             order_col="id",
@@ -569,27 +580,66 @@ class HeatingController:
             )
             return False
 
+        sys_settings = await get_settings_db()
+        if humidity_programmer is None:
+            humidity_programmer = bool(getattr(sys_settings, "humidity_programmer", False))
+        maximum_temperature = getattr(sys_settings, "maximum_temperature", None)
+
         minimum_temperature = latest_heating["temperature_start"]
-        maximum_temperature = latest_heating["temperature_stop"]
+        stop_temperature = latest_heating["temperature_stop"]
+        humidity_min = latest_heating.get("humidity_min")
+        humidity_max = latest_heating.get("humidity_max")
         is_active = bool(latest_heating.get("status_heating"))
 
-        if temperature <= minimum_temperature:
-            if is_active:
-                return False
-            logger.info(
-                f"[check_temperature] Temperature {temperature}°C <= {minimum_temperature}°C. Auto-starting heating."
-            )
-            res = await self.start(is_automation=True)
-            return res if res is not None else False
+        # Safety ceiling always overrides programmer humidity demand.
+        if maximum_temperature is not None and temperature >= float(maximum_temperature):
+            return False
 
-        if temperature >= maximum_temperature:
-            if not is_active:
-                return False
+        need_heat_by_temp = temperature <= minimum_temperature
+        need_heat_by_humi = bool(
+            humidity_programmer
+            and humidity is not None
+            and humidity_max is not None
+            and humidity >= float(humidity_max)
+        )
+
+        if not is_active:
+            if need_heat_by_temp or need_heat_by_humi:
+                if need_heat_by_temp:
+                    logger.info(
+                        f"[check_temperature] Temperature {temperature}°C <= {minimum_temperature}°C. Auto-starting heating."
+                    )
+                else:
+                    logger.info(
+                        f"[check_temperature] Humidity {humidity}% >= {humidity_max}%. Auto-starting heating for dehumidification."
+                    )
+                res = await self.start(is_automation=True)
+                return res if res is not None else False
+            return False
+
+        temp_satisfied = temperature >= stop_temperature
+        if not humidity_programmer or humidity is None:
+            humi_satisfied = True
+        elif humidity_min is not None:
+            humi_satisfied = humidity <= float(humidity_min)
+        elif humidity_max is not None:
+            humi_satisfied = humidity <= float(humidity_max) - 2.0
+        else:
+            humi_satisfied = True
+
+        if temp_satisfied and humi_satisfied:
             logger.info(
-                f"[check_temperature] Temperature {temperature}°C >= {maximum_temperature}°C. Auto-stopping heating."
+                f"[check_temperature] Temperature {temperature}°C >= {stop_temperature}°C "
+                f"(humidity={humidity}% / min={humidity_min}%). Auto-stopping heating."
             )
             res = await self.stop(is_automation=True)
             return res if res is not None else False
+
+        if temp_satisfied and not humi_satisfied:
+            logger.debug(
+                f"[check_temperature] Temperature {temperature}°C >= {stop_temperature}°C, "
+                f"holding heating ON until humidity {humidity}% <= {humidity_min}%."
+            )
 
         return False
 
