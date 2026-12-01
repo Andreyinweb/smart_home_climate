@@ -489,9 +489,12 @@ HEATING_TABLE = [
     # Row id.
     # Ідентифікатор рядка.
     "id INTEGER PRIMARY KEY",
-    # Sensor name id.
-    # Ідентифікатор назви датчика.
-    "name_id INTEGER",
+    # Id of the active temperature sensor (name_sensor.id). May equal name_id_humi.
+    # Ідентифікатор активного датчика температури (name_sensor.id). Може збігатися з name_id_humi.
+    "name_id_temp INTEGER",
+    # Id of the active humidity sensor (name_sensor.id). May equal name_id_temp.
+    # Ідентифікатор активного датчика вологості (name_sensor.id). Може збігатися з name_id_temp.
+    "name_id_humi INTEGER",
     # Date and time when the current program cycle ends.
     # Дата й час завершення поточного циклу програми.
     "period_end TEXT",

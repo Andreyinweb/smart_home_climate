@@ -21,14 +21,8 @@
                     {% endfor %}
                 </select>
             </div>
-            <div class="field">
-                <label class="label" for="temp_sensor_room">{{ t('prog.room') }}</label>
-                <input type="text" id="temp_sensor_room" class="inp inp-ro" value="{{ main_sensor_room }}" readonly tabindex="-1">
-            </div>
-            <div class="field">
-                <label class="label" for="temp_sensor_branch">{{ t('prog.branch') }}</label>
-                <input type="text" id="temp_sensor_branch" class="inp inp-ro" value="{{ main_sensor_branch }}" readonly tabindex="-1">
-            </div>
+            <span class="sensor-txt sensor-room" id="temp_sensor_room">{{ main_sensor_room }}</span>
+            <span class="sensor-txt sensor-branch">{{ t('prog.branch') }} <span id="temp_sensor_branch">{{ main_sensor_branch }}</span></span>
         </div>
     </section>
 
@@ -176,14 +170,8 @@
                             {% endfor %}
                         </select>
                     </div>
-                    <div class="field">
-                        <label class="label" for="humi_sensor_room">{{ t('prog.room') }}</label>
-                        <input type="text" id="humi_sensor_room" class="inp inp-ro" value="{{ humi_sensor_room }}" readonly tabindex="-1">
-                    </div>
-                    <div class="field">
-                        <label class="label" for="humi_sensor_branch">{{ t('prog.branch') }}</label>
-                        <input type="text" id="humi_sensor_branch" class="inp inp-ro" value="{{ humi_sensor_branch }}" readonly tabindex="-1">
-                    </div>
+                    <span class="sensor-txt sensor-room" id="humi_sensor_room">{{ humi_sensor_room }}</span>
+                    <span class="sensor-txt sensor-branch">{{ t('prog.branch') }} <span id="humi_sensor_branch">{{ humi_sensor_branch }}</span></span>
                 </div>
 
                 <div class="fields" id="humidity_bounds_fields">
@@ -242,8 +230,8 @@
         if (opt) {
             const roomInp = document.getElementById(roomId);
             const branchInp = document.getElementById(branchId);
-            if (roomInp) roomInp.value = opt.dataset.room || '—';
-            if (branchInp) branchInp.value = opt.dataset.branch || '—';
+            if (roomInp) roomInp.textContent = opt.dataset.room || '—';
+            if (branchInp) branchInp.textContent = opt.dataset.branch || '—';
         }
         document.getElementById(targetId).value = selectEl.value;
         document.getElementById(formId).submit();

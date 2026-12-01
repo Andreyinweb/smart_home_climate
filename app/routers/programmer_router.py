@@ -49,54 +49,6 @@ def _valid_week_mode(mode: Optional[str]) -> str:
     return mode if mode in settings.days_week_mode else "week"
 
 
-async def _load_indoor_sensors() -> List[Dict[str, Any]]:
-    """Load all enabled indoor sensors (id >= 2, excluding outdoor sensor)."""
-    sensors = await db.get(
-        "name_sensor",
-        where={"enabled": 1},
-        order_col="sort_order",
-        order_asc=True,
-        log_to_api=False,
-    )
-    sensors.sort(key=lambda r: (int(r.get("sort_order", 0) or 0), int(r["id"])))
-    indoor: List[Dict[str, Any]] = []
-    for s in sensors:
-        if int(s["id"]) < 2 or s.get("role") == "street":
-            continue
-        indoor.append(
-            {
-                "id": int(s["id"]),
-                "name": str(s.get("name") or f"#{s['id']}"),
-                "room": str(s.get("room") or "—"),
-                "branch": int(s.get("branch", 0) or 0),
-                "role": str(s.get("role") or "monitor"),
-            }
-        )
-    return indoor
-
-
-def _pick_temp_sensor(indoor: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """Select primary indoor temperature sensor."""
-    return (
-        next((s for s in indoor if s.get("role") == "temperature"), None)
-        or next((s for s in indoor if s.get("role") == "temperature_humidity"), None)
-        or next((s for s in indoor if int(s["id"]) == 2), None)
-        or (indoor[0] if indoor else None)
-    )
-
-
-def _pick_humi_sensor(
-    indoor: List[Dict[str, Any]], fallback_temp: Optional[Dict[str, Any]] = None
-) -> Optional[Dict[str, Any]]:
-    """Select primary indoor humidity sensor."""
-    return (
-        next((s for s in indoor if s.get("role") == "humidity"), None)
-        or next((s for s in indoor if s.get("role") == "temperature_humidity"), None)
-        or fallback_temp
-        or (indoor[0] if indoor else None)
-    )
-
-
 def _parse_sensor_time(
     latest_sensor: Optional[Dict[str, Any]], temp_sensor_id: Optional[int]
 ) -> Tuple[str, str, Optional[float]]:
@@ -126,17 +78,24 @@ def _parse_sensor_time(
 async def get_programmer_page(
     request: Request,
     templates: Jinja2Templates = Depends(get_templates),
+    programmer: Programmer = Depends(get_programmer),
 ) -> Any:
-    """Render temperature and humidity programmer configuration page."""
+    """Render temperature and humidity programmer configuration page for the active sensors."""
     api_log.info("GET /programmer -> opening programmer page")
     sys_settings = await get_settings_db()
     website_return_time = getattr(sys_settings, "website_return_time", 60)
     programmer_mode = getattr(sys_settings, "programmer_mode", "PROGRAMMER_CONST")
     humidity_programmer = bool(getattr(sys_settings, "humidity_programmer", False))
 
-    indoor_sensors = await _load_indoor_sensors()
-    main_temp_sensor = _pick_temp_sensor(indoor_sensors)
-    main_humi_sensor = _pick_humi_sensor(indoor_sensors, fallback_temp=main_temp_sensor)
+    # Active sensors come from heating_table. A GET request does not write to the DB.
+    temp_id, humi_id = await programmer.get_active_sensor_ids(persist=False)
+    indoor_sensors = await programmer.load_indoor_sensors()
+    main_temp_sensor = next(
+        (s for s in indoor_sensors if temp_id is not None and int(s["id"]) == temp_id), None
+    )
+    main_humi_sensor = next(
+        (s for s in indoor_sensors if humi_id is not None and int(s["id"]) == humi_id), None
+    )
 
     main_sensor_id = int(main_temp_sensor["id"]) if main_temp_sensor else None
     main_sensor_name = str(main_temp_sensor["name"]) if main_temp_sensor else ""
@@ -165,10 +124,9 @@ async def get_programmer_page(
     )
 
     try:
-        rows_temp = await db.get(
-            "programmer_temporarily", pk=1, pk_col="id", log_to_api=False
+        latest_temp = await programmer.get_sensor_row(
+            "programmer_temporarily", main_sensor_id
         )
-        latest_temp = rows_temp[0] if rows_temp else None
     except Exception as e:
         api_log.error(f"Error reading programmer_temporarily: {e}")
         latest_temp = None
@@ -181,10 +139,7 @@ async def get_programmer_page(
         temporarily_time = str(latest_temp["temporarily_time"])[11:16]
 
     try:
-        rows_const = await db.get(
-            "programmer_const", pk=1, pk_col="id", log_to_api=False
-        )
-        latest_const = rows_const[0] if rows_const else None
+        latest_const = await programmer.get_sensor_row("programmer_const", main_sensor_id)
     except Exception as e:
         api_log.error(f"Error reading programmer_const: {e}")
         latest_const = None
@@ -195,10 +150,9 @@ async def get_programmer_page(
         const_max = latest_const["const_max"]
 
     try:
-        rows_humi_const = await db.get(
-            "programmer_humidity_const", pk=1, pk_col="id", log_to_api=False
+        latest_humi_const = await programmer.get_sensor_row(
+            "programmer_humidity_const", humi_sensor_id
         )
-        latest_humi_const = rows_humi_const[0] if rows_humi_const else None
     except Exception as e:
         api_log.error(f"Error reading programmer_humidity_const: {e}")
         latest_humi_const = None
@@ -226,10 +180,14 @@ async def get_programmer_page(
     )
     allowed_days = settings.days_week_mode.get(week_mode, ["Mo_Su"])
 
-    week_records = await db.get(
-        table="programmer_week",
-        where={"week_mode": week_mode},
-        log_to_api=False,
+    week_records = (
+        await db.get(
+            table="programmer_week",
+            where={"week_mode": week_mode, "name_id": main_sensor_id},
+            log_to_api=False,
+        )
+        if main_sensor_id is not None
+        else []
     )
 
     def record_sort_key(rec: Dict[str, Any]) -> Tuple[int, str, int]:
@@ -402,13 +360,14 @@ async def select_temperature_sensor(
     sensor_id: int = Form(...),
     programmer: Programmer = Depends(get_programmer),
 ):
-    """Immediately persist selected primary indoor temperature sensor role in name_sensor."""
+    """Persist selected primary temperature sensor (role and heating_table pointer) and apply its program."""
     ok = await programmer.select_primary_sensor(sensor_id, "temperature")
     if not ok:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=t("prog.err_sensor_invalid"),
         )
+    await programmer.evaluate()
     await refresh_header()
     return RedirectResponse(url="/programmer", status_code=status.HTTP_303_SEE_OTHER)
 
@@ -418,13 +377,14 @@ async def select_humidity_sensor(
     sensor_id: int = Form(...),
     programmer: Programmer = Depends(get_programmer),
 ):
-    """Immediately persist selected primary indoor humidity sensor role in name_sensor."""
+    """Persist selected primary humidity sensor (role and heating_table pointer) and apply its program."""
     ok = await programmer.select_primary_sensor(sensor_id, "humidity")
     if not ok:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=t("prog.err_sensor_invalid"),
         )
+    await programmer.evaluate()
     await refresh_header()
     return RedirectResponse(url="/programmer", status_code=status.HTTP_303_SEE_OTHER)
 
@@ -452,9 +412,10 @@ async def add_programmer_week_row(
     day = settings.days_week_mode.get(mode, ["Mo_Su"])[0]
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-    indoor = await _load_indoor_sensors()
-    main_temp_sensor = _pick_temp_sensor(indoor)
-    main_sensor_id = int(main_temp_sensor["id"]) if main_temp_sensor else None
+    main_sensor_id, _ = await programmer.get_active_sensor_ids()
+    if main_sensor_id is None:
+        api_log.warning("Cannot add weekly row: no active temperature sensor.")
+        return RedirectResponse(url="/programmer", status_code=status.HTTP_303_SEE_OTHER)
 
     new_record = {
         "name_id": main_sensor_id,

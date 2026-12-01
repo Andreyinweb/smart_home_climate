@@ -1,5 +1,6 @@
 # app/services/programmer_service.py
 
+import asyncio
 from datetime import datetime, time as dtime, timedelta
 import logging
 from typing import Any, Dict, List, Optional, Tuple
@@ -10,6 +11,9 @@ import app.db.crud as db
 from app.services.heating_service import HeatingController
 
 logger = logging.getLogger("climat_app.programmer_service")
+
+# Serializes id allocation and check-then-insert for programmer tables.
+_INSERT_LOCK = asyncio.Lock()
 
 # Weekday order aligned with datetime.weekday(): Mo=0 ... Su=6.
 WEEK_DAYS = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
@@ -23,10 +27,232 @@ class Programmer:
     Each `programmer_week` row stores `next_id` pointing to the next row in its `week_mode`,
     updated on save/add/delete/mode-switch. The active interval state (`week_mode`, `now_id`,
     `next_id`, `period_end`) is stored in `heating_table` (id=1).
+
+    Programs are stored per sensor: every row of `programmer_week`, `programmer_const`,
+    `programmer_temporarily` and `programmer_humidity_const` carries `name_id`. The active
+    sensors are `heating_table.name_id_temp` (temperature) and `heating_table.name_id_humi`
+    (humidity); they may be the same sensor. Programs of other sensors stay in the DB and
+    become active when the sensor is selected.
     """
 
     def __init__(self, heating_controller: HeatingController) -> None:
         self.heating_controller = heating_controller
+
+    # ------------------------------------------------------------------
+    # Active sensors and per-sensor program rows
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _pick_temp_sensor(indoor: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        """Select the primary indoor temperature sensor by role (fallback: id=2, first)."""
+        return (
+            next((s for s in indoor if s.get("role") == "temperature"), None)
+            or next((s for s in indoor if s.get("role") == "temperature_humidity"), None)
+            or next((s for s in indoor if int(s["id"]) == 2), None)
+            or (indoor[0] if indoor else None)
+        )
+
+    @staticmethod
+    def _pick_humi_sensor(
+        indoor: List[Dict[str, Any]], fallback_temp: Optional[Dict[str, Any]] = None
+    ) -> Optional[Dict[str, Any]]:
+        """Select the primary indoor humidity sensor by role (fallback: temperature sensor, first)."""
+        return (
+            next((s for s in indoor if s.get("role") == "humidity"), None)
+            or next((s for s in indoor if s.get("role") == "temperature_humidity"), None)
+            or fallback_temp
+            or (indoor[0] if indoor else None)
+        )
+
+    async def load_indoor_sensors(self) -> List[Dict[str, Any]]:
+        """Load all enabled indoor sensors (id >= 2, excluding the outdoor sensor)."""
+        sensors = await db.get(
+            "name_sensor",
+            where={"enabled": 1},
+            order_col="sort_order",
+            order_asc=True,
+            log_to_api=False,
+        )
+        sensors.sort(key=lambda r: (int(r.get("sort_order", 0) or 0), int(r["id"])))
+        indoor: List[Dict[str, Any]] = []
+        for s in sensors:
+            if int(s["id"]) < 2 or s.get("role") == "street":
+                continue
+            indoor.append(
+                {
+                    "id": int(s["id"]),
+                    "name": str(s.get("name") or f"#{s['id']}"),
+                    "room": str(s.get("room") or "—"),
+                    "branch": int(s.get("branch", 0) or 0),
+                    "role": str(s.get("role") or "monitor"),
+                }
+            )
+        return indoor
+
+    async def _get_heat_row(self) -> Optional[Dict[str, Any]]:
+        """Return heating_table (id=1) or None."""
+        rows = await db.get("heating_table", pk=1, pk_col="id", log_to_api=False)
+        return rows[0] if rows else None
+
+    @staticmethod
+    def _active_week_mode(heat_row: Optional[Dict[str, Any]]) -> str:
+        """Return the valid active week_mode of heating_table or 'week'."""
+        mode = heat_row.get("week_mode") if heat_row else None
+        return mode if mode in settings.days_week_mode else "week"
+
+    async def _is_valid_indoor_sensor(self, sensor_id: Any) -> bool:
+        """True if sensor_id is an enabled indoor sensor (id >= 2, not the street one)."""
+        try:
+            sid = int(sensor_id)
+        except (TypeError, ValueError):
+            return False
+        if sid < 2:
+            return False
+        rows = await db.get("name_sensor", pk=sid, pk_col="id", log_to_api=False)
+        row = rows[0] if rows else None
+        return bool(row) and bool(row.get("enabled", 1)) and row.get("role") != "street"
+
+    async def get_active_sensor_ids(
+        self, persist: bool = True
+    ) -> Tuple[Optional[int], Optional[int]]:
+        """
+        Return (temperature_sensor_id, humidity_sensor_id) from heating_table.
+
+        A missing or invalid pointer is derived from the sensor roles in `name_sensor`.
+        With persist=True the derived pointers are saved and default programs are created
+        for them; with persist=False nothing is written (used by GET requests).
+        """
+        heat_row = await self._get_heat_row()
+        cur_t = heat_row.get("name_id_temp") if heat_row else None
+        cur_h = heat_row.get("name_id_humi") if heat_row else None
+        cur_t = int(cur_t) if cur_t is not None else None
+        cur_h = int(cur_h) if cur_h is not None else None
+
+        ok_t = await self._is_valid_indoor_sensor(cur_t)
+        ok_h = await self._is_valid_indoor_sensor(cur_h)
+        if ok_t and ok_h:
+            return cur_t, cur_h
+
+        indoor = await self.load_indoor_sensors()
+        pick_t = self._pick_temp_sensor(indoor)
+        new_t = cur_t if ok_t else (int(pick_t["id"]) if pick_t else None)
+        temp_row = next((s for s in indoor if int(s["id"]) == new_t), None) or pick_t
+        pick_h = self._pick_humi_sensor(indoor, fallback_temp=temp_row)
+        new_h = cur_h if ok_h else (int(pick_h["id"]) if pick_h else None)
+
+        if persist and (new_t, new_h) != (cur_t, cur_h) and (new_t, new_h) != (None, None):
+            now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            await db.upsert(
+                "heating_table",
+                [
+                    {
+                        "id": 1,
+                        "name_id_temp": new_t,
+                        "name_id_humi": new_h,
+                        "updated_at": now_str,
+                    }
+                ],
+                pk_col="id",
+                log_to_api=False,
+            )
+            logger.info(
+                f"[get_active_sensor_ids] Active sensors set: temperature={new_t}, humidity={new_h}"
+            )
+            await self._ensure_programs(new_t, new_h)
+        return new_t, new_h
+
+    async def _insert_row_unlocked(self, table: str, record: Dict[str, Any]) -> int:
+        """Insert a row with id = max(id) + 1. The caller must hold _INSERT_LOCK."""
+        rows = await db.get(
+            table, order_col="id", order_asc=False, limit=1, log_to_api=False
+        )
+        new_id = (int(rows[0]["id"]) if rows else 0) + 1
+        await db.upsert(table, [{**record, "id": new_id}], pk_col="id", log_to_api=False)
+        return new_id
+
+    async def _insert_row(self, table: str, record: Dict[str, Any]) -> int:
+        """Insert a new row with the next free id and return that id."""
+        async with _INSERT_LOCK:
+            return await self._insert_row_unlocked(table, record)
+
+    async def _insert_if_missing(
+        self, table: str, where: Dict[str, Any], values: Dict[str, Any]
+    ) -> bool:
+        """Insert {**where, **values} unless a row matching `where` exists. True if inserted."""
+        async with _INSERT_LOCK:
+            existing = await db.get(table, where=where, limit=1, log_to_api=False)
+            if existing:
+                return False
+            await self._insert_row_unlocked(table, {**where, **values})
+            return True
+
+    async def get_sensor_row(
+        self, table: str, name_id: Optional[int]
+    ) -> Optional[Dict[str, Any]]:
+        """Return the first row of a per-sensor table (const, temporarily, humidity) or None."""
+        if name_id is None:
+            return None
+        rows = await db.get(
+            table,
+            where={"name_id": name_id},
+            order_col="id",
+            order_asc=True,
+            limit=1,
+            log_to_api=False,
+        )
+        return rows[0] if rows else None
+
+    async def _save_sensor_row(
+        self, table: str, name_id: int, values: Dict[str, Any]
+    ) -> None:
+        """Update the sensor's row in a per-sensor table or create it."""
+        row = await self.get_sensor_row(table, name_id)
+        if row is None:
+            if await self._insert_if_missing(table, {"name_id": name_id}, values):
+                return
+            row = await self.get_sensor_row(table, name_id)
+            if row is None:
+                return
+        await db.update(table, [{"id": row["id"], **values}], pk_col="id", log_to_api=False)
+
+    async def _ensure_programs(self, temp_id: Optional[int], humi_id: Optional[int]) -> None:
+        """
+        Create missing default programs for the active sensors:
+        const limits and one weekly row (active week_mode) for the temperature sensor,
+        humidity limits for the humidity sensor. Existing rows are never changed.
+        """
+        heat_row = await self._get_heat_row()
+        week_mode = self._active_week_mode(heat_row)
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+        if temp_id is not None:
+            await self._insert_if_missing(
+                "programmer_const",
+                {"name_id": temp_id},
+                {"const_min": 18.0, "const_max": 24.0, "updated_at": now_str},
+            )
+            created = await self._insert_if_missing(
+                "programmer_week",
+                {"name_id": temp_id, "week_mode": week_mode},
+                {
+                    "week_day": settings.days_week_mode.get(week_mode, ["Mo_Su"])[0],
+                    "week_time": "23:59",
+                    "week_temperature": 20.0,
+                    "updated_at": now_str,
+                },
+            )
+            if created:
+                await self._relink_week_mode_rows(week_mode, temp_id)
+
+        if humi_id is not None:
+            sys_settings = await get_settings_db()
+            h_min = float(getattr(sys_settings, "minimum_humidity", 40.0) or 40.0)
+            h_max = float(getattr(sys_settings, "dangerous_humidity", 65.0) or 65.0)
+            await self._insert_if_missing(
+                "programmer_humidity_const",
+                {"name_id": humi_id},
+                {"humidity_min": h_min, "humidity_max": h_max, "updated_at": now_str},
+            )
 
     # ------------------------------------------------------------------
     # Schedule link and time helpers
@@ -95,10 +321,14 @@ class Programmer:
         )
         return ordered
 
-    async def _get_mode_records(self, week_mode: str) -> List[Dict[str, Any]]:
-        """Load all schedule rows (id >= 1) for week_mode sorted canonically."""
+    async def _get_mode_records(
+        self, week_mode: str, name_id: int
+    ) -> List[Dict[str, Any]]:
+        """Load all schedule rows of the sensor for week_mode sorted canonically."""
         records = await db.get(
-            "programmer_week", where={"week_mode": week_mode}, log_to_api=False
+            "programmer_week",
+            where={"week_mode": week_mode, "name_id": name_id},
+            log_to_api=False,
         )
         return self._canonical_sort_records(week_mode, records)
 
@@ -188,12 +418,14 @@ class Programmer:
 
         return durations
 
-    async def _relink_week_mode_rows(self, week_mode: str) -> List[Dict[str, Any]]:
+    async def _relink_week_mode_rows(
+        self, week_mode: str, name_id: int
+    ) -> List[Dict[str, Any]]:
         """
-        Recompute and persist `next_id` on every programmer_week row of `week_mode`.
+        Recompute and persist `next_id` on every programmer_week row of `week_mode` of one sensor.
         Called on save, add, delete, or mode switch rather than inside polling cycles.
         """
-        ordered = await self._get_mode_records(week_mode)
+        ordered = await self._get_mode_records(week_mode, name_id)
         n = len(ordered)
         if n == 0:
             return []
@@ -288,13 +520,18 @@ class Programmer:
     ) -> Optional[Dict[str, Any]]:
         """
         Compute and persist active weekly state (`week_mode`, `now_id`, `next_id`, `period_end`)
-        into `heating_table` (id=1).
+        of the active temperature sensor into `heating_table` (id=1).
+        `mode_records` must belong to the active temperature sensor.
         """
         ref_now = now or datetime.now()
+        temp_id, _ = await self.get_active_sensor_ids()
+        if temp_id is None:
+            logger.warning("[_sync_heating_schedule] No active temperature sensor.")
+            return None
         records = (
             mode_records
             if mode_records is not None
-            else await self._relink_week_mode_rows(week_mode)
+            else await self._relink_week_mode_rows(week_mode, temp_id)
         )
         if not records:
             logger.warning(
@@ -372,6 +609,10 @@ class Programmer:
         if week_mode not in settings.days_week_mode:
             week_mode = "week"
 
+        temp_id, _ = await self.get_active_sensor_ids()
+        if temp_id is None:
+            return None
+
         curr_next_id = heat_row.get("next_id")
         if curr_next_id is None:
             return await self._sync_heating_schedule(week_mode, now=now)
@@ -386,6 +627,7 @@ class Programmer:
         if (
             not new_now_rec
             or new_now_rec.get("week_mode") != week_mode
+            or new_now_rec.get("name_id") != temp_id
             or new_now_rec.get("next_id") is None
         ):
             return await self._sync_heating_schedule(week_mode, now=now)
@@ -395,7 +637,11 @@ class Programmer:
             "programmer_week", pk=following_id, pk_col="id", log_to_api=False
         )
         following_rec = following_rows[0] if following_rows else None
-        if not following_rec or following_rec.get("week_mode") != week_mode:
+        if (
+            not following_rec
+            or following_rec.get("week_mode") != week_mode
+            or following_rec.get("name_id") != temp_id
+        ):
             return await self._sync_heating_schedule(week_mode, now=now)
 
         # If `period_end` was passed long ago (for instance during a long temporary override),
@@ -431,28 +677,29 @@ class Programmer:
 
     async def evaluate(self) -> None:
         """
-        Evaluate active programmer_mode and update heating_table start/stop thresholds.
+        Evaluate active programmer_mode and update heating_table start/stop thresholds
+        for the active temperature and humidity sensors.
         Does NOT recompute weekly schedules during normal cycles inside an active interval.
         """
         sys_settings = await get_settings_db()
         programmer_mode = getattr(sys_settings, "programmer_mode", "PROGRAMMER_CONST")
         now = datetime.now()
 
-        await self._process_programmer_humidity()
+        temp_id, humi_id = await self.get_active_sensor_ids()
+        await self._process_programmer_humidity(humi_id)
+
+        if temp_id is None:
+            logger.warning("[evaluate] No active temperature sensor. Temperature programmer skipped.")
+            return
 
         if programmer_mode == "PROGRAMMER_CONST":
-            await self._process_programmer_const()
+            await self._process_programmer_const(temp_id)
             return
 
         if programmer_mode == "PROGRAMMER_WEEK":
-            rows = await db.get("heating_table", pk=1, pk_col="id", log_to_api=False)
-            heat_row = rows[0] if rows else None
+            heat_row = await self._get_heat_row()
             if not heat_row or heat_row.get("now_id") is None or not heat_row.get("period_end"):
-                week_mode = (
-                    heat_row.get("week_mode")
-                    if heat_row and heat_row.get("week_mode") in settings.days_week_mode
-                    else "week"
-                )
+                week_mode = self._active_week_mode(heat_row)
                 heat_row = await self._sync_heating_schedule(week_mode, now=now)
                 if not heat_row:
                     return
@@ -484,10 +731,7 @@ class Programmer:
             return
 
         if programmer_mode == "PROGRAMMER_TEMPORARILY_CONST":
-            rows_temp = await db.get(
-                "programmer_temporarily", pk=1, pk_col="id", log_to_api=False
-            )
-            record = rows_temp[0] if rows_temp else None
+            record = await self.get_sensor_row("programmer_temporarily", temp_id)
             if self._is_temporarily_expired(record, now):
                 logger.info(
                     "[evaluate] Temporary constant mode expired. Returning to PROGRAMMER_CONST."
@@ -498,16 +742,13 @@ class Programmer:
                     pk_col="id",
                     log_to_api=False,
                 )
-                await self._process_programmer_const()
+                await self._process_programmer_const(temp_id)
             else:
-                await self._process_programmer_temporarily()
+                await self._process_programmer_temporarily(temp_id)
             return
 
         if programmer_mode == "PROGRAMMER_TEMPORARILY_WEEK":
-            rows_temp = await db.get(
-                "programmer_temporarily", pk=1, pk_col="id", log_to_api=False
-            )
-            record = rows_temp[0] if rows_temp else None
+            record = await self.get_sensor_row("programmer_temporarily", temp_id)
             if self._is_temporarily_expired(record, now):
                 logger.info(
                     "[evaluate] Temporary weekly mode expired. Returning to PROGRAMMER_WEEK."
@@ -518,10 +759,7 @@ class Programmer:
                     pk_col="id",
                     log_to_api=False,
                 )
-                rows_heat = await db.get(
-                    "heating_table", pk=1, pk_col="id", log_to_api=False
-                )
-                heat_row = rows_heat[0] if rows_heat else None
+                heat_row = await self._get_heat_row()
                 if not heat_row or not heat_row.get("period_end"):
                     heat_row = await self._sync_heating_schedule("week", now=now)
                 else:
@@ -537,7 +775,7 @@ class Programmer:
                         )
                 await self._process_programmer_week(heat_row)
             else:
-                await self._process_programmer_temporarily()
+                await self._process_programmer_temporarily(temp_id)
 
     @staticmethod
     def _is_temporarily_expired(record: Optional[Dict[str, Any]], now: datetime) -> bool:
@@ -604,10 +842,26 @@ class Programmer:
 
     async def update_week_mode(self, week_mode: str) -> bool:
         """
-        Switch active `week_mode` in `heating_table` (id=1) and ensure `programmer_week.next_id`
-        links for that mode are up to date.
+        Switch active `week_mode` in `heating_table` (id=1) for the active temperature sensor.
+        If the sensor has no rows for that mode, one default row is created.
+        `programmer_week.next_id` links of the mode are refreshed.
         """
-        records = await self._relink_week_mode_rows(week_mode)
+        temp_id, _ = await self.get_active_sensor_ids()
+        if temp_id is None:
+            return False
+
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        await self._insert_if_missing(
+            "programmer_week",
+            {"name_id": temp_id, "week_mode": week_mode},
+            {
+                "week_day": settings.days_week_mode.get(week_mode, ["Mo_Su"])[0],
+                "week_time": "23:59",
+                "week_temperature": 20.0,
+                "updated_at": now_str,
+            },
+        )
+        records = await self._relink_week_mode_rows(week_mode, temp_id)
         if not records:
             logger.debug(
                 f"[update_week_mode] No records for week_mode='{week_mode}'. heating_table unchanged."
@@ -617,26 +871,30 @@ class Programmer:
         return (await self._sync_heating_schedule(week_mode, mode_records=records)) is not None
 
     async def save_programmer_const(self, const_min: float, const_max: float) -> bool:
-        """Persist constant mode limits in `programmer_const` (id=1)."""
+        """Persist constant mode limits in `programmer_const` for the active temperature sensor."""
+        temp_id, _ = await self.get_active_sensor_ids()
+        if temp_id is None:
+            return False
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        data = {
-            "id": 1,
-            "const_min": const_min,
-            "const_max": const_max,
-            "updated_at": now_str,
-        }
-        await db.upsert("programmer_const", [data], pk_col="id", log_to_api=False)
+        await self._save_sensor_row(
+            "programmer_const",
+            temp_id,
+            {"const_min": const_min, "const_max": const_max, "updated_at": now_str},
+        )
         return True
 
     async def save_programmer_temporarily(
         self, temporarily: float, temporarily_time: Optional[str] = None
     ) -> bool:
         """
-        Persist temporary mode settings in `programmer_temporarily` (id=1).
+        Persist temporary mode settings in `programmer_temporarily` for the active temperature sensor.
 
         When switching from weekly mode without an explicit `temporarily_time`, computes/reads
         the active weekly cycle end (`heating_table.period_end`) as the expiration timestamp.
         """
+        temp_id, _ = await self.get_active_sensor_ids()
+        if temp_id is None:
+            return False
         now = datetime.now()
         now_str = now.strftime("%Y-%m-%d %H:%M:%S")
 
@@ -654,13 +912,15 @@ class Programmer:
             heat_row = await self._ensure_heating_schedule_current(now=now)
             target_time_str = heat_row.get("period_end") if heat_row else None
 
-        data = {
-            "id": 1,
-            "temporarily": temporarily,
-            "temporarily_time": target_time_str,
-            "updated_at": now_str,
-        }
-        await db.upsert("programmer_temporarily", [data], pk_col="id", log_to_api=False)
+        await self._save_sensor_row(
+            "programmer_temporarily",
+            temp_id,
+            {
+                "temporarily": temporarily,
+                "temporarily_time": target_time_str,
+                "updated_at": now_str,
+            },
+        )
         return True
 
     async def save_programmer_week(
@@ -671,9 +931,14 @@ class Programmer:
         week_temps: List[Optional[float]],
     ) -> bool:
         """
-        Persist edits to `programmer_week` rows (id >= 1), remove duplicates,
-        relink `next_id` pointers in `programmer_week`, and refresh `heating_table` (id=1).
+        Persist edits to `programmer_week` rows of the active temperature sensor, remove
+        duplicates, relink `next_id` pointers and refresh `heating_table` (id=1).
+        Rows that belong to another sensor are skipped.
         """
+        temp_id, _ = await self.get_active_sensor_ids()
+        if temp_id is None:
+            return False
+
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         updated_modes: set[str] = set()
 
@@ -687,6 +952,12 @@ class Programmer:
             rec = rows[0] if rows else None
             if not rec:
                 logger.warning(f"[save_programmer_week] Row id={w_id} not found, skipping.")
+                continue
+            if rec.get("name_id") != temp_id:
+                logger.warning(
+                    f"[save_programmer_week] Row id={w_id} belongs to sensor "
+                    f"{rec.get('name_id')}, active is {temp_id}. Skipping."
+                )
                 continue
             if rec.get("week_mode"):
                 updated_modes.add(rec["week_mode"])
@@ -702,7 +973,7 @@ class Programmer:
 
         # Deduplicate rows sharing (week_mode, week_day, week_time) within updated modes.
         for week_mode in updated_modes:
-            mode_records = await self._get_mode_records(week_mode)
+            mode_records = await self._get_mode_records(week_mode, temp_id)
             groups: Dict[Tuple[str, str, str], List[Dict[str, Any]]] = {}
             for r in mode_records:
                 key = (
@@ -725,15 +996,10 @@ class Programmer:
                         "programmer_week", pk=dup_rec["id"], pk_col="id", log_to_api=False
                     )
 
-            ordered = await self._relink_week_mode_rows(week_mode)
+            ordered = await self._relink_week_mode_rows(week_mode, temp_id)
 
             # Refresh heating_table schedule state if this mode is currently active in heating_table.
-            heat_rows = await db.get("heating_table", pk=1, pk_col="id", log_to_api=False)
-            active_mode = (
-                heat_rows[0].get("week_mode")
-                if heat_rows and heat_rows[0].get("week_mode") in settings.days_week_mode
-                else "week"
-            )
+            active_mode = self._active_week_mode(await self._get_heat_row())
             if week_mode == active_mode and ordered:
                 await self._sync_heating_schedule(week_mode, mode_records=ordered)
 
@@ -741,37 +1007,37 @@ class Programmer:
 
     async def add_programmer_week_row(self, new_record: Dict[str, Any]) -> bool:
         """
-        Insert a new row into `programmer_week`, relink `next_id`, and refresh `heating_table`.
+        Insert a new row into `programmer_week` for a sensor (`name_id`, default: the active
+        temperature sensor), relink `next_id`, and refresh `heating_table`.
         """
-        if not new_record.get("id"):
-            rows = await db.get(
+        temp_id, _ = await self.get_active_sensor_ids()
+        name_id = new_record.get("name_id") or temp_id
+        if name_id is None:
+            return False
+
+        record = {k: v for k, v in new_record.items() if k not in ("id", "next_id")}
+        record["name_id"] = int(name_id)
+
+        if new_record.get("id"):
+            await db.upsert(
                 "programmer_week",
-                order_col="id",
-                order_asc=False,
-                limit=1,
+                [{**record, "id": int(new_record["id"])}],
+                pk_col="id",
                 log_to_api=False,
             )
-            max_rec = rows[0] if rows else None
-            new_id = (int(max_rec["id"]) if max_rec else 0) + 1
         else:
-            new_id = int(new_record["id"])
-
-        record = {k: v for k, v in new_record.items() if k != "next_id"}
-        record["id"] = new_id
-
-        await db.upsert("programmer_week", [record], pk_col="id", log_to_api=False)
+            await self._insert_row("programmer_week", record)
 
         week_mode = str(record.get("week_mode") or "week")
-        ordered = await self._relink_week_mode_rows(week_mode)
-        heat_rows = await db.get("heating_table", pk=1, pk_col="id", log_to_api=False)
-        active_mode = heat_rows[0].get("week_mode") if heat_rows else "week"
-        if week_mode == active_mode and ordered:
+        ordered = await self._relink_week_mode_rows(week_mode, int(name_id))
+        active_mode = self._active_week_mode(await self._get_heat_row())
+        if week_mode == active_mode and int(name_id) == temp_id and ordered:
             await self._sync_heating_schedule(week_mode, mode_records=ordered)
         return True
 
     async def delete_programmer_week_row(self, row_id: int) -> bool:
         """
-        Delete a row from `programmer_week` (preserving at least 1 row per week_mode),
+        Delete a row from `programmer_week` (preserving at least 1 row per week_mode and sensor),
         relink `next_id`, and refresh `heating_table`.
         """
         if row_id < 1:
@@ -789,21 +1055,24 @@ class Programmer:
             return False
 
         week_mode = str(rec.get("week_mode") or "week")
+        name_id = rec.get("name_id")
         same_mode = await db.get(
-            "programmer_week", where={"week_mode": week_mode}, log_to_api=False
+            "programmer_week",
+            where={"week_mode": week_mode, "name_id": name_id},
+            log_to_api=False,
         )
         if len(same_mode) <= 1:
             logger.warning(
-                f"[delete_programmer_week_row] Cannot delete the last remaining row of week_mode='{week_mode}'."
+                f"[delete_programmer_week_row] Cannot delete the last remaining row of week_mode='{week_mode}' (sensor {name_id})."
             )
             return False
 
         await db.delete("programmer_week", pk=row_id, pk_col="id", log_to_api=False)
-        ordered = await self._relink_week_mode_rows(week_mode)
+        ordered = await self._relink_week_mode_rows(week_mode, name_id)
 
-        heat_rows = await db.get("heating_table", pk=1, pk_col="id", log_to_api=False)
-        active_mode = heat_rows[0].get("week_mode") if heat_rows else "week"
-        if week_mode == active_mode and ordered:
+        temp_id, _ = await self.get_active_sensor_ids()
+        active_mode = self._active_week_mode(await self._get_heat_row())
+        if week_mode == active_mode and name_id == temp_id and ordered:
             await self._sync_heating_schedule(week_mode, mode_records=ordered)
         return True
 
@@ -817,20 +1086,22 @@ class Programmer:
         humidity_max: float,
         humidity_programmer: bool,
     ) -> bool:
-        """Persist humidity bounds in programmer_humidity_const & heating_table and flag in settings_table."""
+        """
+        Persist humidity bounds of the active humidity sensor in programmer_humidity_const
+        and heating_table, and the humidity programmer flag in settings_table.
+        """
+        _, humi_id = await self.get_active_sensor_ids()
+        if humi_id is None:
+            return False
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        await db.upsert(
+        await self._save_sensor_row(
             "programmer_humidity_const",
-            [
-                {
-                    "id": 1,
-                    "humidity_min": humidity_min,
-                    "humidity_max": humidity_max,
-                    "updated_at": now_str,
-                }
-            ],
-            pk_col="id",
-            log_to_api=False,
+            humi_id,
+            {
+                "humidity_min": humidity_min,
+                "humidity_max": humidity_max,
+                "updated_at": now_str,
+            },
         )
         await db.upsert(
             "heating_table",
@@ -856,7 +1127,8 @@ class Programmer:
     async def select_primary_sensor(self, sensor_id: int, target_kind: str) -> bool:
         """
         Assign primary 'temperature' or 'humidity' role to an active indoor sensor (id >= 2)
-        while preserving combined 'temperature_humidity' roles cleanly:
+        while preserving combined 'temperature_humidity' roles cleanly. The choice is also stored in
+        heating_table (`name_id_temp` / `name_id_humi`) and missing programs of the sensor are created:
         - temperature selection: old temperature -> monitor, old temperature_humidity -> humidity;
           selected sensor -> temperature_humidity (if it was humidity/temperature_humidity) else temperature.
         - humidity selection: old humidity -> monitor, old temperature_humidity -> temperature;
@@ -869,7 +1141,13 @@ class Programmer:
             "name_sensor", start=1, order_col="id", order_asc=True, log_to_api=False
         )
         target_row = next(
-            (s for s in sensors if int(s["id"]) == sensor_id and bool(s.get("enabled", 1))),
+            (
+                s
+                for s in sensors
+                if int(s["id"]) == sensor_id
+                and bool(s.get("enabled", 1))
+                and s.get("role") != "street"
+            ),
             None,
         )
         if not target_row:
@@ -922,29 +1200,34 @@ class Programmer:
                 f"[select_primary_sensor] Updated roles for {target_kind} sensor_id={sensor_id}: {updates}"
             )
 
+        # Switch the active sensor pointer; programs of the other sensors stay in the DB.
+        pointer_col = "name_id_temp" if target_kind == "temperature" else "name_id_humi"
+        await db.upsert(
+            "heating_table",
+            [{"id": 1, pointer_col: sensor_id, "updated_at": now_str}],
+            pk_col="id",
+            log_to_api=False,
+        )
+        temp_id, humi_id = await self.get_active_sensor_ids()
+        await self._ensure_programs(temp_id, humi_id)
+
         if target_kind == "temperature":
-            week_rows = await db.get("programmer_week", start=1, log_to_api=False)
-            week_updates = [
-                {"id": r["id"], "name_id": sensor_id, "updated_at": now_str}
-                for r in week_rows
-                if r.get("name_id") != sensor_id
-            ]
-            if week_updates:
-                await db.update("programmer_week", week_updates, pk_col="id", log_to_api=False)
+            # Re-point the active weekly interval to the new sensor's program.
+            week_mode = self._active_week_mode(await self._get_heat_row())
+            await self._sync_heating_schedule(week_mode)
 
         return True
 
-    async def _process_programmer_humidity(self) -> bool:
-        """Sync programmer_humidity_const (id=1) bounds into heating_table (id=1)."""
-        rows = await db.get("programmer_humidity_const", pk=1, pk_col="id", log_to_api=False)
-        record = rows[0] if rows else None
+    async def _process_programmer_humidity(self, humi_id: Optional[int]) -> bool:
+        """Sync humidity bounds of the active humidity sensor into heating_table (id=1)."""
+        record = await self.get_sensor_row("programmer_humidity_const", humi_id)
         if (
             not record
             or record.get("humidity_min") is None
             or record.get("humidity_max") is None
         ):
             logger.warning(
-                "Row id=1 not found in programmer_humidity_const.",
+                f"Row for sensor {humi_id} not found in programmer_humidity_const.",
                 extra={"i18n_key": "log.prog_no_humi_const"},
             )
             return False
@@ -965,12 +1248,11 @@ class Programmer:
         )
         return True
 
-    async def _process_programmer_const(self) -> bool:
-        rows = await db.get("programmer_const", pk=1, pk_col="id", log_to_api=False)
-        record = rows[0] if rows else None
+    async def _process_programmer_const(self, temp_id: Optional[int]) -> bool:
+        record = await self.get_sensor_row("programmer_const", temp_id)
         if not record:
             logger.warning(
-                "Row id=1 not found in programmer_const.",
+                f"Row for sensor {temp_id} not found in programmer_const.",
                 extra={"i18n_key": "log.prog_no_const"},
             )
             return False
@@ -985,12 +1267,11 @@ class Programmer:
         await db.upsert("heating_table", [heating_data], pk_col="id", log_to_api=False)
         return True
 
-    async def _process_programmer_temporarily(self) -> bool:
-        rows = await db.get("programmer_temporarily", pk=1, pk_col="id", log_to_api=False)
-        record = rows[0] if rows else None
+    async def _process_programmer_temporarily(self, temp_id: Optional[int]) -> bool:
+        record = await self.get_sensor_row("programmer_temporarily", temp_id)
         if not record or record.get("temporarily") is None:
             logger.warning(
-                "Row id=1 not found in programmer_temporarily.",
+                f"Row for sensor {temp_id} not found in programmer_temporarily.",
                 extra={"i18n_key": "log.prog_no_temp"},
             )
             return False
@@ -1003,21 +1284,29 @@ class Programmer:
         self, heat_row: Optional[Dict[str, Any]] = None
     ) -> bool:
         if heat_row is None:
-            rows = await db.get("heating_table", pk=1, pk_col="id", log_to_api=False)
-            heat_row = rows[0] if rows else None
+            heat_row = await self._get_heat_row()
 
+        temp_id, _ = await self.get_active_sensor_ids()
         now_id = heat_row.get("now_id") if heat_row else None
-        if now_id is None:
-            logger.warning(
-                "Active weekly program not found in heating_table / programmer_week.",
-                extra={"i18n_key": "log.prog_no_week"},
+        prog_rec: Optional[Dict[str, Any]] = None
+        if now_id is not None:
+            prog_rows = await db.get(
+                "programmer_week", pk=int(now_id), pk_col="id", log_to_api=False
             )
-            return False
+            prog_rec = prog_rows[0] if prog_rows else None
+            if prog_rec is not None and prog_rec.get("name_id") != temp_id:
+                # Pointer belongs to another sensor (e.g. sensor was changed): rebuild it.
+                heat_row = await self._sync_heating_schedule(
+                    self._active_week_mode(heat_row)
+                )
+                now_id = heat_row.get("now_id") if heat_row else None
+                prog_rec = None
+                if now_id is not None:
+                    prog_rows = await db.get(
+                        "programmer_week", pk=int(now_id), pk_col="id", log_to_api=False
+                    )
+                    prog_rec = prog_rows[0] if prog_rows else None
 
-        prog_rows = await db.get(
-            "programmer_week", pk=int(now_id), pk_col="id", log_to_api=False
-        )
-        prog_rec = prog_rows[0] if prog_rows else None
         if not prog_rec or prog_rec.get("week_temperature") is None:
             logger.warning(
                 "Active weekly program not found in heating_table / programmer_week.",

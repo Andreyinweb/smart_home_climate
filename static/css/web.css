@@ -197,9 +197,11 @@ table.t.vt td{font-variant-numeric:tabular-nums}
 
 /* Programmer: mode blocks, inputs, schedule */
 .prog-split{display:grid;grid-template-columns:1fr 1fr;gap:.5rem}
-.sensor-bar{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr) minmax(0,.6fr);gap:.375rem;align-items:end}
+.sensor-bar{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:.5rem;align-items:end}
+.sensor-txt{display:block;line-height:2.125rem;font-size:.8125rem;color:var(--label);white-space:nowrap}
+.sensor-txt span{color:var(--text)}
+.sensor-room{max-width:7rem;overflow:hidden;text-overflow:ellipsis;color:var(--text)}
 .inp-ro{opacity:.85;cursor:default}
-@media (max-width:440px){.sensor-bar{grid-template-columns:1fr 1fr}.sensor-bar .sensor-main{grid-column:1/-1}}
 
 .mode-head{display:flex;align-items:center;justify-content:space-between;gap:.5rem;margin-bottom:.375rem}
 .mode{display:flex;align-items:center;gap:.5rem;font-size:.8125rem;font-weight:500;cursor:pointer}
