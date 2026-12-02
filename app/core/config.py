@@ -1,12 +1,21 @@
 # app/core/config.py
 
 import sys
-import logging
 from enum import Enum
 from pathlib import Path
-from typing import List, Dict, Optional
-from pydantic import BaseModel, Field, SecretStr, model_validator, computed_field
+from typing import Any, Dict, List, Optional
+
+from pydantic import (
+    BaseModel,
+    Field,
+    SecretStr,
+    computed_field,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from app.core.languages import normalize_language
 
 
 class WeatherProvider(str, Enum):
@@ -14,13 +23,6 @@ class WeatherProvider(str, Enum):
     OPENWEATHERMAP = "OPENWEATHERMAP"
     OPEN_METEO = "OPEN_METEO"
     MET_NO = "MET_NO"
-
-
-class SensorMode(str, Enum):
-    BASEMENT_STREET_FLOOR = "BASEMENT_STREET_FLOOR"
-    BASEMENT_STREET = "BASEMENT_STREET"
-    BASEMENT_FLOOR = "BASEMENT_FLOOR"
-    BASEMENT = "BASEMENT"
 
 
 class ProgrammerMode(str, Enum):
@@ -39,47 +41,50 @@ class AppEnv(str, Enum):
 
 class ClimatePhysicsDefaults(BaseModel):
     """
-    ВАЖНО: Переменные в этом классе можно менять прямо здесь в коде.
-    Значения по умолчанию для физики и программатора задаются здесь.
+    IMPORTANT: Values in this class can be adjusted directly in code.
+    Default physics, gas, and programmer settings are defined here.
     """
 
-    t_floor_mac_diff: float = Field(
-        default=2.0, description="Дельта температур пола и датчика"
-    )
     absolute_humidity_tolerance: float = Field(
-        default=0.5, description="Допуск абсолютной влажности"
+        default=0.5, description="Absolute humidity difference tolerance (g/m3)"
     )
     minimum_humidity: float = Field(
-        default=65.0, description="Минимальная допустимая влажность"
+        default=65.0, description="Minimum allowed relative humidity (%)"
     )
     target_rh: float = Field(
-        default=70.0, description="Целевая относительная влажность"
+        default=70.0, description="Target relative humidity (%)"
     )
     dangerous_humidity: float = Field(
-        default=75.0, description="Опасный порог влажности"
+        default=75.0, description="Dangerous relative humidity threshold (%)"
     )
 
-    price_gas: float = Field(default=7.96, description="Тариф на газ")
+    price_gas: float = Field(default=7.96, description="Gas price per cubic meter")
     hot_water_per_hour: float = Field(
-        default=0.0457, description="Расход горячей воды в час"
+        default=0.0457, description="Hot water gas consumption per hour (m3/h)"
     )
     start_of_month_gas_meter: float = Field(
-        default=36870.0, description="Начальные показания счетчика газа"
+        default=36870.0, description="Gas meter reading at the start of the month (m3)"
     )
 
     minimum_temperature: float = Field(
-        default=13.0, description="Минимальная допустимая температура"
+        default=13.0, description="Minimum allowed temperature (C)"
     )
-    target_temperature: float = Field(default=22.0, description="Целевая температура")
+    target_temperature: float = Field(
+        default=22.0, description="Target temperature (C)"
+    )
     maximum_temperature: float = Field(
-        default=26.0, description="Опасная минимальная температура"
+        default=26.0, description="Maximum allowed temperature (C)"
     )
     hysteresis_temperature: float = Field(
-        default=1.0, description="Гистерезис температуры"
+        default=1.0, description="Temperature hysteresis dead band (C)"
     )
     programmer_mode: ProgrammerMode = Field(
         default=ProgrammerMode.PROGRAMMER_CONST,
-        description="Режим работы программатора",
+        description="Temperature programmer operating mode",
+    )
+    humidity_programmer: bool = Field(
+        default=False,
+        description="Humidity programmer enabled flag",
     )
     days_week_mode: Dict[str, List[str]] = Field(
         default_factory=lambda: {
@@ -88,7 +93,7 @@ class ClimatePhysicsDefaults(BaseModel):
             "weekdays_weekend": ["Mo_Fr", "Sa", "Su"],
             "day": ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"],
         },
-        description="Режимы дней недели программатора",
+        description="Weekly programmer day-group mapping",
     )
 
 
@@ -103,12 +108,12 @@ class Settings(BaseSettings, ClimatePhysicsDefaults):
         extra="ignore",
     )
 
-    # --- Режимы приложения и железа ---
+    # --- Application mode and language ---
     app_env: AppEnv = Field(default=AppEnv.DEVELOPMENT, alias="APP_ENV")
-    sensor_mode: SensorMode = Field(default=SensorMode.BASEMENT, alias="SENSOR_MODE")
+    app_language: str = Field(default="en", alias="APP_LANGUAGE")
 
-    # --- Пути (AppConfig & DatabaseConfig) ---
-    project_dir: Path = Field(default_factory=Path.cwd)
+    # --- Paths (AppConfig & DatabaseConfig) ---
+    project_dir: Path = Field(default_factory=Path.cwd, alias="PROJECT_DIR")
     log_dir: Path = Field(default=Path("logs"), alias="LOG_DIR")
     work_log: Optional[Path] = Field(default=None, alias="WORK_LOG")
     api_log: Optional[Path] = Field(default=None, alias="API_LOG")
@@ -117,9 +122,9 @@ class Settings(BaseSettings, ClimatePhysicsDefaults):
     db_dir: Path = Field(default=Path("."), alias="DB_DIR")
     db_name: str = Field(default="climate_data.sqlite3", alias="DB_NAME")
 
-    # --- Выбор источника погоды и API ключи ---
+    # --- Weather provider and API keys ---
     site_weather: WeatherProvider = Field(
-        default=WeatherProvider.TOMORROW, alias="SITE_WEATHER"
+        default=WeatherProvider.MET_NO, alias="SITE_WEATHER"
     )
     openweathermap_api_key: Optional[SecretStr] = Field(
         default=None, alias="OPENWEATHERMAP_API_KEY"
@@ -128,7 +133,7 @@ class Settings(BaseSettings, ClimatePhysicsDefaults):
         default=None, alias="TOMORROW_API_KEY"
     )
 
-    # --- Интервалы и таймауты ---
+    # --- Polling intervals and timeouts ---
     interval_seconds: int = Field(default=300, alias="INTERVAL_SECONDS", ge=1)
     previous_interval_in_seconds: int = Field(
         default=300, alias="INTERVAL_SECONDS", ge=1
@@ -136,24 +141,19 @@ class Settings(BaseSettings, ClimatePhysicsDefaults):
     max_retries: int = Field(default=5, alias="MAX_RETRIES", ge=1)
     website_return_time: int = Field(default=300, alias="WEBSITE_RETURN_TIME", ge=0)
 
-    # --- BLE MAC-адреса (входные значения из env файлов) ---
-    street_mac: Optional[str] = Field(default=None, alias="STREET_MAC")
-    basement_mac: Optional[str] = Field(default=None, alias="BASEMENT_MAC")
-    floor_mac: Optional[str] = Field(default=None, alias="FLOOR_MAC")
-
-    # --- Настройки USB-реле котла ---
-    relay_id: Optional[str] = Field(default=None, alias="RELAY_ID")
+    # --- Boiler USB relay settings ---
+    relay_id: str = Field(default="959BI_1", alias="RELAY_ID")
     relay_inverted: bool = Field(default=False, alias="RELAY_INVERTED")
     relay_timeout: float = Field(default=2.0, alias="RELAY_TIMEOUT")
     relay_max_retries: int = Field(default=3, alias="RELAY_MAX_RETRIES")
 
-    # --- Настройки сервера и геолокации ---
+    # --- Web server and geolocation ---
     server_host: str = Field(default="0.0.0.0", alias="SERVER_HOST")
     server_port: int = Field(default=8000, alias="SERVER_PORT", ge=1, le=65535)
     location_lat: float = Field(default=50.4501, alias="LOCATION_LAT")
     location_lon: float = Field(default=30.5234, alias="LOCATION_LON")
 
-    # --- Вычисляемые свойства ---
+    # --- Computed properties ---
     @computed_field
     @property
     def db_path(self) -> Path:
@@ -164,21 +164,36 @@ class Settings(BaseSettings, ClimatePhysicsDefaults):
     def active_weather_api_key(self) -> Optional[SecretStr]:
         if self.site_weather == WeatherProvider.OPENWEATHERMAP:
             return self.openweathermap_api_key
-        elif self.site_weather == WeatherProvider.TOMORROW:
+        if self.site_weather == WeatherProvider.TOMORROW:
             return self.tomorrow_api_key
         return None
 
-    @computed_field
-    @property
-    def mac_dict(self) -> Dict[str, str]:
-        required_sensors = [s.lower() for s in self.sensor_mode.value.split("_")]
+    # --- Input normalization ---
+    @model_validator(mode="before")
+    @classmethod
+    def drop_empty_env_strings(cls, data: Any) -> Any:
+        """Drop empty string values from env files so field defaults apply."""
+        if not isinstance(data, dict):
+            return data
         return {
-            sensor: getattr(self, f"{sensor}_mac").strip()
-            for sensor in required_sensors
-            if getattr(self, f"{sensor}_mac")
+            key: value
+            for key, value in data.items()
+            if not (isinstance(value, str) and not value.strip())
         }
 
-    # --- Валидация путей, ключей и MAC-адресов ---
+    @field_validator("app_env", "site_weather", mode="before")
+    @classmethod
+    def normalize_upper_enum(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return value.strip().upper()
+        return value
+
+    @field_validator("app_language", mode="before")
+    @classmethod
+    def normalize_app_language(cls, value: Any) -> str:
+        return normalize_language(value)
+
+    # --- Path and provider key validation ---
     @model_validator(mode="after")
     def validate_all_dependencies(self) -> "Settings":
         if not self.log_dir.is_absolute():
@@ -200,7 +215,8 @@ class Settings(BaseSettings, ClimatePhysicsDefaults):
         elif not self.api_log.is_absolute():
             self.api_log = self.project_dir / self.api_log
 
-        # API-ключ нужен только провайдерам с ключом (OPEN_METEO и MET_NO работают без него)
+        # API keys are checked only for providers that require authentication.
+        # MET_NO and OPEN_METEO work without keys.
         if self.site_weather in (
             WeatherProvider.TOMORROW,
             WeatherProvider.OPENWEATHERMAP,
@@ -208,24 +224,13 @@ class Settings(BaseSettings, ClimatePhysicsDefaults):
             active_key = self.active_weather_api_key
             if not active_key or not active_key.get_secret_value().strip():
                 raise ValueError(
-                    f"Для выбранного провайдера SITE_WEATHER='{self.site_weather.value}' "
-                    f"не задан валидный API-ключ."
-                )
-
-        required_sensors = [s.lower() for s in self.sensor_mode.value.split("_")]
-        for sensor_name in required_sensors:
-            attr_name = f"{sensor_name}_mac"
-            mac_val = getattr(self, attr_name, None)
-            if not mac_val or not str(mac_val).strip():
-                raise ValueError(
-                    f"Для режима SENSOR_MODE='{self.sensor_mode.value}' не задан MAC-адрес '{sensor_name.upper()}_MAC' в конфигурационном файле. "
-                    f"Заполните адрес или измените SENSOR_MODE."
+                    f"Missing valid API key for selected SITE_WEATHER='{self.site_weather.value}'."
                 )
 
         return self
 
     def create_required_directories(self) -> None:
-        for folder in [self.log_dir, self.backup, self.db_dir]:
+        for folder in (self.log_dir, self.backup, self.db_dir):
             folder.mkdir(parents=True, exist_ok=True)
 
 
@@ -233,5 +238,5 @@ try:
     settings = Settings()
     settings.create_required_directories()
 except Exception as e:
-    print(f"Ошибка загрузки конфигурации: {e}")
+    print(f"Configuration load error: {e}")
     sys.exit(1)

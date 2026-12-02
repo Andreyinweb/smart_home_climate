@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Сброс базовых стилей и оптимизация под старые браузеры (2013+)
+   Base style reset and optimization for legacy browsers (2013+)
    ========================================================================== */
 * {
     -webkit-box-sizing: border-box;
@@ -19,7 +19,7 @@ html, body {
     line-height: 1.3;
 }
 
-/* Ограничение контейнера по высоте для размещения экрана без прокрутки */
+/* Container width limit for fitting the screen without horizontal scroll */
 .content-container {
     max-width: 1000px;
     margin: 0 auto;
@@ -27,7 +27,7 @@ html, body {
 }
 
 /* ==========================================================================
-   Шапка и выпадающее меню (Pure CSS, без JavaScript)
+   Header and dropdown menu (Pure CSS, no JavaScript)
    ========================================================================== */
 .navbar {
     background-color: #ffffff;
@@ -51,7 +51,7 @@ html, body {
     text-decoration: none;
 }
 
-/* Пункты меню в шапке (используются в base.html) */
+/* Header navigation items (used in base.html) */
 .nav-menu {
     display: flex;
     flex-wrap: wrap;
@@ -79,7 +79,7 @@ html, body {
     outline: none;
 }
 
-/* Выпадающий список */
+/* Dropdown menu */
 .dropdown {
     position: relative;
     display: inline-block;
@@ -134,7 +134,7 @@ html, body {
     color: #2563eb;
 }
 
-/* Логика открытия меню без JS */
+/* CSS-only menu toggle */
 .dropdown:hover .dropdown-content,
 .dropdown:focus .dropdown-content,
 .dropdown:focus-within .dropdown-content {
@@ -142,7 +142,7 @@ html, body {
 }
 
 /* ==========================================================================
-   Компоновка карточек и компактных таблиц
+   Cards and compact tables layout
    ========================================================================== */
 .card {
     background-color: #ffffff;
@@ -167,7 +167,7 @@ html, body {
     color: #0f172a;
 }
 
-/* Сверхкомпактные контрастные таблицы */
+/* High-contrast compact tables */
 .table-compact {
     width: 100%;
     border-collapse: collapse;
@@ -195,7 +195,7 @@ html, body {
 }
 
 /* ==========================================================================
-   Кнопки управления и формы
+   Control buttons and forms
    ========================================================================== */
 .actions-row {
     display: flex;
@@ -212,6 +212,21 @@ html, body {
     border: none;
     cursor: pointer;
     text-decoration: none;
+}
+
+.btn-primary {
+    background-color: #2563eb;
+    color: #ffffff;
+    padding: 10px 24px;
+}
+
+.btn-primary:hover {
+    background-color: #1d4ed8;
+}
+
+.btn-sm-legacy {
+    padding: 4px 10px;
+    font-size: 0.85rem;
 }
 
 .btn-start {
@@ -238,8 +253,53 @@ html, body {
     cursor: not-allowed;
 }
 
+/* Settings form (settings.html) */
+.settings-form {
+    padding: 16px;
+}
+
+.form-group {
+    margin-bottom: 15px;
+}
+
+.form-label {
+    display: block;
+    font-weight: bold;
+    margin-bottom: 5px;
+}
+
+.form-label-inline {
+    font-weight: bold;
+    cursor: pointer;
+}
+
+.checkbox-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.input-field {
+    width: 100%;
+    padding: 8px;
+    border: 1px solid #cbd5e1;
+    border-radius: 4px;
+    font-size: 1rem;
+    background-color: #ffffff;
+    color: #0f172a;
+}
+
+.input-field:focus {
+    outline: none;
+    border-color: #2563eb;
+}
+
+.form-actions {
+    margin-top: 20px;
+}
+
 /* ==========================================================================
-   Индикаторы и цветные акценты (Высокий контраст для ТВ)
+   Indicators and status badges (high contrast for TV)
    ========================================================================== */
 .val-bold { font-weight: bold; }
 .text-green { color: #15803d; font-weight: bold; }
@@ -261,20 +321,74 @@ html, body {
 .badge-amber { background-color: #fef3c7; color: #78350f; }
 .badge-gray { background-color: #f1f5f9; color: #334155; }
 
-/* Скрытие элементов */
+/* Visibility helper */
 .d-none { display: none !important; }
 
 /* ==========================================================================
-   Страница программатора (перенесено из programmer.html)
+   Programmer page (extracted from programmer.html)
    ========================================================================== */
 .card-programmer {
-    max-width: 460px;
+    max-width: 560px;
     margin: 18px auto;
     padding: 12px;
 }
 
 .programmer-card-header {
     margin-bottom: 12px;
+}
+
+.prog-split {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+}
+
+.prog-split .programmer-block {
+    margin-bottom: 12px;
+}
+
+.sensor-bar {
+    display: grid;
+    grid-template-columns: 1.4fr 1fr 0.6fr;
+    gap: 8px;
+    align-items: end;
+}
+
+.sensor-field {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+
+.sensor-field label,
+.sensor-field span {
+    font-size: 0.8rem;
+    font-weight: bold;
+    color: #4a5568;
+}
+
+.input-ro {
+    border: 1px solid #cbd5e0;
+    background-color: #edf2f7;
+    color: #2d3748;
+    font-weight: bold;
+    font-size: 0.85rem;
+    padding: 4px 6px;
+    border-radius: 4px;
+    width: 100%;
+    box-sizing: border-box;
+}
+
+.wk-dur {
+    display: inline-block;
+    font-weight: bold;
+    font-size: 0.85rem;
+    color: #4a5568;
+    font-variant-numeric: tabular-nums;
+}
+
+.humi-card-wrap {
+    margin-top: 14px;
 }
 
 .programmer-block {
@@ -458,7 +572,7 @@ tr.active-row .select-blue {
     color: #c05621;
 }
 
-/* Модификаторы ширины и размеров полей (раньше были inline-стили) */
+/* Field width and size modifiers (formerly inline styles) */
 .input-w-90 { width: 90px; }
 .input-w-110 { width: 110px; }
 
@@ -501,7 +615,7 @@ tr.active-row .select-blue {
 }
 
 /* ==========================================================================
-   Информационная строка в шапке (base.html): время опроса, Т, влажность, статусы
+   Header info row (base.html): poll time, temperature, humidity, statuses
    ========================================================================== */
 .hdr-info {
     padding: 4px 0 0;
@@ -521,12 +635,112 @@ tr.active-row .select-blue {
 .hdr-max { color: #b91c1c; font-weight: bold; }
 .hdr-heat { color: #ea580c; font-weight: bold; }
 .hdr-vent { color: #15803d; font-weight: bold; }
-
+.hdr-humi { padding: 1px 5px; border-radius: 3px; font-weight: bold; }
+.hdr-zone-ok { background-color: #dcfce7; color: #14532d; }
+.hdr-zone-warn { background-color: #fef3c7; color: #78350f; }
+.hdr-zone-bad { background-color: #fee2e2; color: #7f1d1d; }
+.hdr-zone-critical { background-color: #dc2626; color: #ffffff; }
 
 /* ==========================================================================
-   Состояния шапки по логам цикла (base.html)
+   Header cycle log states (base.html)
    ========================================================================== */
 .navbar-warning { background-color: #fff3cd !important; color: #856404 !important; border-bottom: 2px solid #ffeeba; }
 .navbar-error { background-color: #f8d7da !important; color: #721c24 !important; border-bottom: 2px solid #f5c6cb; }
 .cycle-alerts { padding: 8px 15px; margin: 0; font-size: 0.9em; list-style-type: none; }
 .cycle-alerts li { margin-bottom: 4px; }
+
+/* ==========================================================================
+   Dashboard & ventilation layout helpers (index.html, ventilation.html)
+   ========================================================================== */
+.badge-inline {
+    margin-left: 8px;
+    font-size: 0.85rem;
+}
+
+.card-submeta {
+    font-size: 0.9rem;
+    margin-top: 2px;
+}
+
+.sensor-src-tag {
+    font-size: 0.75rem;
+    font-weight: normal;
+}
+
+.status-bar {
+    margin-top: 10px;
+    padding-top: 8px;
+    border-top: 1px solid #e2e8f0;
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+
+.volts-legacy {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 12px;
+    font-size: 0.9rem;
+}
+
+.vent-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 15px;
+    align-items: center;
+}
+
+.vent-actions form {
+    margin: 0;
+}
+
+.btn-history-tag {
+    cursor: default;
+    padding: 4px 12px;
+}
+
+.heat-thresholds {
+    margin-top: 10px;
+    padding-top: 8px;
+    border-top: 1px solid #e2e8f0;
+    font-size: 0.9rem;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 15px;
+    align-items: center;
+}
+
+.lang-switch-form {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    align-items: center;
+    margin: 0;
+}
+
+.lang-btn {
+    padding: 4px 8px;
+    background-color: #f8fafc;
+    color: #1e293b;
+    font-size: 0.8rem;
+    font-weight: 600;
+    border-radius: 4px;
+    border: 1px solid #cbd5e1;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.lang-btn:hover, .lang-btn:focus {
+    background-color: #2563eb;
+    color: #ffffff;
+    border-color: #2563eb;
+    outline: none;
+}
+
+.lang-btn.active {
+    background-color: #1d4ed8;
+    color: #ffffff;
+    border-color: #1d4ed8;
+}

@@ -1,67 +1,84 @@
 # app/schemas/settings_schema.py
 
-from typing import Optional
+from typing import Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field
 
 
+SupportedLanguage = Literal["ru", "uk", "de", "en"]
+
+
 class SystemSettings(BaseModel):
-    """Модель представления записи настроек из БД (settings_table)."""
+    """Schema representing a settings record from the database (settings_table)."""
 
     model_config = ConfigDict(from_attributes=True)
 
-    id: int = Field(default=1, description="ID единственной записи настроек")
+    id: int = Field(default=1, description="ID of the single settings record")
     timestamp: str = Field(
-        description="Время последнего обновления записи (YYYY-MM-DD HH:MM:SS)"
+        description="Timestamp of the last settings update (YYYY-MM-DD HH:MM:SS)"
     )
-    mode: str = Field(description="Текущий режим работы датчиков (SENSOR_MODE)")
-    interval_seconds: int = Field(ge=1, description="Интервал опроса в секундах")
+    interval_seconds: int = Field(
+        ge=1, description="Sensor polling interval in seconds"
+    )
     previous_interval_in_seconds: int = Field(
-        ge=1, description="Предыдущий интервал опроса в секундах"
+        ge=1, description="Previous sensor polling interval in seconds"
     )
     max_retries: int = Field(
-        ge=1, description="Максимальное количество повторных попыток"
+        ge=1, description="Maximum number of retries after a failed request"
     )
     website_return_time: int = Field(
-        ge=0, description="Время возврата на главный экран (сек)"
+        ge=0, description="Delay before returning to weather site data (seconds)"
     )
 
-    # Физические и климатические параметры
-    t_floor_mac_diff: float = Field(description="Дельта температур пола и датчика")
+    # Physical and climate thresholds
     absolute_humidity_tolerance: float = Field(
-        description="Допуск абсолютной влажности"
+        description="Absolute humidity difference tolerance for ventilation (g/m3)"
     )
-    minimum_humidity: float = Field(description="Минимальная допустимая влажность")
-    target_rh: float = Field(description="Целевая относительная влажность")
-    dangerous_humidity: float = Field(description="Опасный порог влажности")
+    minimum_humidity: float = Field(
+        description="Minimum allowed relative humidity (%)"
+    )
+    target_rh: float = Field(description="Target relative humidity (%)")
+    dangerous_humidity: float = Field(
+        description="Dangerous relative humidity threshold (%)"
+    )
 
-    # Тарифы и расход ресурсов
-    price_gas: float = Field(description="Тариф на газ")
-    hot_water_per_hour: float = Field(description="Расход горячей воды в час")
+    # Gas tariff and hot water usage
+    price_gas: float = Field(description="Gas price per cubic meter")
+    hot_water_per_hour: float = Field(
+        description="Gas used for hot water per hour (m3/h)"
+    )
 
-    # Пороговые значения температур
-    minimum_temperature: float = Field(description="Минимальная допустимая температура")
-    target_temperature: float = Field(description="Целевая температура")
-    maximum_temperature: float = Field(description="Опасная минимальная температура")
+    # Temperature thresholds
+    minimum_temperature: float = Field(
+        description="Minimum allowed temperature (C)"
+    )
+    target_temperature: float = Field(description="Target temperature (C)")
+    maximum_temperature: float = Field(
+        description="Maximum allowed temperature (C)"
+    )
     hysteresis_temperature: float = Field(
-        default=1.0, description="Гистерезис температуры"
+        default=1.0, description="Temperature hysteresis dead band (C)"
     )
 
-    # Режим программатора
+    # Programmer and language settings
     programmer_mode: str = Field(
-        default="PROGRAMMER_CONST", description="Режим работы программатора"
+        default="PROGRAMMER_CONST", description="Temperature programmer mode"
+    )
+    humidity_programmer: bool = Field(
+        default=False, description="Humidity programmer enabled flag"
+    )
+    language: SupportedLanguage = Field(
+        default="en", description="System language code (ru, uk, de, en)"
     )
 
 
 class SystemSettingsUpdate(BaseModel):
-    """Схема для частичного обновления настроек в settings_table."""
+    """Schema for partial updates to settings_table."""
 
-    mode: Optional[str] = None
     interval_seconds: Optional[int] = Field(default=None, ge=1)
     previous_interval_in_seconds: Optional[int] = Field(default=None, ge=1)
     max_retries: Optional[int] = Field(default=None, ge=1)
     website_return_time: Optional[int] = Field(default=None, ge=0)
 
-    t_floor_mac_diff: Optional[float] = None
     absolute_humidity_tolerance: Optional[float] = None
     minimum_humidity: Optional[float] = None
     target_rh: Optional[float] = None
@@ -76,3 +93,5 @@ class SystemSettingsUpdate(BaseModel):
     hysteresis_temperature: Optional[float] = None
 
     programmer_mode: Optional[str] = None
+    humidity_programmer: Optional[bool] = None
+    language: Optional[SupportedLanguage] = None

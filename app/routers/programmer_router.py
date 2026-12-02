@@ -2,7 +2,7 @@
 
 from datetime import datetime
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -10,12 +10,15 @@ from fastapi.templating import Jinja2Templates
 
 from app.core.config import settings
 from app.core.db_settings import get_settings_db
+from app.core.languages import t
 import app.db.crud as db
 from app.dependencies import (
     get_programmer,
     get_template_path,
     get_templates,
 )
+from app.services.climate_service import invalidate_climate_cache
+from app.services.header_service import refresh_header
 from app.services.programmer_service import Programmer
 
 api_log = logging.getLogger("api_app.routers.programmer")
@@ -24,14 +27,13 @@ router = APIRouter(
     tags=["Programmer"],
 )
 
-DAYS_SHORT = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
 TEMPORARILY_MODES = ("PROGRAMMER_TEMPORARILY_CONST", "PROGRAMMER_TEMPORARILY_WEEK")
 CONST_MODES = ("PROGRAMMER_CONST", "PROGRAMMER_TEMPORARILY_CONST")
 WEEK_MODES = ("PROGRAMMER_WEEK", "PROGRAMMER_TEMPORARILY_WEEK")
 
 
 def _parse_float(val: Optional[str]) -> Optional[float]:
-    """Безопасное преобразование строки из HTML-формы в float."""
+    """Safely parse HTML form float string or return None."""
     if val is None:
         return None
     val_str = val.strip()
@@ -44,12 +46,14 @@ def _parse_float(val: Optional[str]) -> Optional[float]:
 
 
 def _valid_week_mode(mode: Optional[str]) -> str:
-    """Возвращает режим дней недели, если он допустим, иначе 'week'."""
+    """Return valid week mode from settings or default to 'week'."""
     return mode if mode in settings.days_week_mode else "week"
 
 
-def _parse_sensor_time(latest_sensor: Optional[Dict[str, Any]]) -> tuple:
-    """Возвращает (день недели, время HH:MM, температура подвала) из последней записи датчиков."""
+def _parse_sensor_time(
+    latest_sensor: Optional[Dict[str, Any]], temp_sensor_id: Optional[int]
+) -> Tuple[str, str, Optional[float]]:
+    """Return (localized weekday, HH:MM time, current temperature) from latest sensor row."""
     if not latest_sensor or not latest_sensor.get("timestamp"):
         return "—", "—", None
 
@@ -57,44 +61,75 @@ def _parse_sensor_time(latest_sensor: Optional[Dict[str, Any]]) -> tuple:
     current_dow, current_time = "—", "—"
     try:
         dt = datetime.strptime(ts_str[:19], "%Y-%m-%d %H:%M:%S")
-        current_dow = DAYS_SHORT[dt.weekday()]
+        current_dow = t(f"day.{dt.weekday()}")
         current_time = dt.strftime("%H:%M")
     except ValueError:
         if len(ts_str) >= 16:
             current_time = ts_str[11:16]
 
-    return current_dow, current_time, latest_sensor.get("basement_temp")
+    now_temp = (
+        latest_sensor.get(f"temp_{temp_sensor_id}")
+        if temp_sensor_id is not None
+        else None
+    )
+    return current_dow, current_time, now_temp
 
 
-@router.get(
-    "/programmer", response_class=HTMLResponse, summary="Страница программатора"
-)
+@router.get("/programmer", response_class=HTMLResponse, summary="Programmer setup page")
 async def get_programmer_page(
     request: Request,
     templates: Jinja2Templates = Depends(get_templates),
+    programmer: Programmer = Depends(get_programmer),
 ) -> Any:
-    """Страница настройки программатора. Только чтение данных и рендер HTML."""
+    """Render temperature and humidity programmer configuration page for the active sensors."""
+    api_log.info("GET /programmer -> opening programmer page")
     sys_settings = await get_settings_db()
     website_return_time = getattr(sys_settings, "website_return_time", 60)
     programmer_mode = getattr(sys_settings, "programmer_mode", "PROGRAMMER_CONST")
+    humidity_programmer = bool(getattr(sys_settings, "humidity_programmer", False))
+
+    # Active sensors come from heating_table. A GET request does not write to the DB.
+    temp_id, humi_id = await programmer.get_active_sensor_ids(persist=False)
+    indoor_sensors = await programmer.load_indoor_sensors()
+    main_temp_sensor = next(
+        (s for s in indoor_sensors if temp_id is not None and int(s["id"]) == temp_id), None
+    )
+    main_humi_sensor = next(
+        (s for s in indoor_sensors if humi_id is not None and int(s["id"]) == humi_id), None
+    )
+
+    main_sensor_id = int(main_temp_sensor["id"]) if main_temp_sensor else None
+    main_sensor_name = str(main_temp_sensor["name"]) if main_temp_sensor else ""
+    main_sensor_room = str(main_temp_sensor["room"]) if main_temp_sensor else "—"
+    main_sensor_branch = main_temp_sensor["branch"] if main_temp_sensor else "—"
+
+    humi_sensor_id = int(main_humi_sensor["id"]) if main_humi_sensor else None
+    humi_sensor_room = str(main_humi_sensor["room"]) if main_humi_sensor else "—"
+    humi_sensor_branch = main_humi_sensor["branch"] if main_humi_sensor else "—"
 
     try:
         rows_sensor = await db.get(
-            "table_sensor_data", order_col="id", limit=1, log_to_api=False
+            "table_sensor_data",
+            order_col="id",
+            order_asc=False,
+            limit=1,
+            log_to_api=False,
         )
         latest_sensor = rows_sensor[0] if rows_sensor else None
     except Exception as e:
-        api_log.error(f"Ошибка получения данных из table_sensor_data: {e}")
+        api_log.error(f"Error reading table_sensor_data: {e}")
         latest_sensor = None
-    current_dow, current_time, basement_temp = _parse_sensor_time(latest_sensor)
+
+    current_dow, current_time, now_temperature = _parse_sensor_time(
+        latest_sensor, main_sensor_id
+    )
 
     try:
-        rows_temp = await db.get(
-            "programmer_temporarily", pk=1, pk_col="id", log_to_api=False
+        latest_temp = await programmer.get_sensor_row(
+            "programmer_temporarily", main_sensor_id
         )
-        latest_temp = rows_temp[0] if rows_temp else None
     except Exception as e:
-        api_log.error(f"Ошибка получения данных из programmer_temporarily: {e}")
+        api_log.error(f"Error reading programmer_temporarily: {e}")
         latest_temp = None
 
     temporarily_temp = 20.0
@@ -105,12 +140,9 @@ async def get_programmer_page(
         temporarily_time = str(latest_temp["temporarily_time"])[11:16]
 
     try:
-        rows_const = await db.get(
-            "programmer_const", pk=1, pk_col="id", log_to_api=False
-        )
-        latest_const = rows_const[0] if rows_const else None
+        latest_const = await programmer.get_sensor_row("programmer_const", main_sensor_id)
     except Exception as e:
-        api_log.error(f"Ошибка получения данных из programmer_const: {e}")
+        api_log.error(f"Error reading programmer_const: {e}")
         latest_const = None
 
     const_min, const_max = 18.0, 24.0
@@ -119,47 +151,72 @@ async def get_programmer_page(
         const_max = latest_const["const_max"]
 
     try:
-        rows_week_sys = await db.get(
-            "programmer_week", pk=1, pk_col="id", log_to_api=False
+        latest_humi_const = await programmer.get_sensor_row(
+            "programmer_humidity_const", humi_sensor_id
         )
-        week_sys_row = rows_week_sys[0] if rows_week_sys else None
     except Exception as e:
-        api_log.error(f"Ошибка получения системной строки из programmer_week: {e}")
-        week_sys_row = None
+        api_log.error(f"Error reading programmer_humidity_const: {e}")
+        latest_humi_const = None
 
-    active_row_id = week_sys_row.get("now_id") if week_sys_row else None
+    humidity_min = float(getattr(sys_settings, "minimum_humidity", 40.0) or 40.0)
+    humidity_max = float(getattr(sys_settings, "dangerous_humidity", 65.0) or 65.0)
+    if latest_humi_const:
+        if latest_humi_const.get("humidity_min") is not None:
+            humidity_min = float(latest_humi_const["humidity_min"])
+        if latest_humi_const.get("humidity_max") is not None:
+            humidity_max = float(latest_humi_const["humidity_max"])
+
+    try:
+        rows_heating = await db.get(
+            "heating_table", pk=1, pk_col="id", log_to_api=False
+        )
+        heating_sys_row = rows_heating[0] if rows_heating else None
+    except Exception as e:
+        api_log.error(f"Error reading heating_table: {e}")
+        heating_sys_row = None
+
+    active_row_id = heating_sys_row.get("now_id") if heating_sys_row else None
     week_mode = _valid_week_mode(
-        week_sys_row.get("week_mode") if week_sys_row else None
+        heating_sys_row.get("week_mode") if heating_sys_row else None
     )
     allowed_days = settings.days_week_mode.get(week_mode, ["Mo_Su"])
 
-    all_week_records = await db.get(
-        table="programmer_week",
-        where={"week_mode": week_mode},
-        log_to_api=False,
+    week_records = (
+        await db.get(
+            table="programmer_week",
+            where={"week_mode": week_mode, "name_id": main_sensor_id},
+            log_to_api=False,
+        )
+        if main_sensor_id is not None
+        else []
     )
-    week_records = [rec for rec in all_week_records if rec.get("id") != 1]
 
-    def record_sort_key(rec):
+    def record_sort_key(rec: Dict[str, Any]) -> Tuple[int, str, int]:
         day = rec.get("week_day", "")
         day_idx = allowed_days.index(day) if day in allowed_days else len(allowed_days)
-        return (day_idx, str(rec.get("week_time", "")))
+        return (day_idx, str(rec.get("week_time", "")), int(rec.get("id", 0)))
 
     week_records.sort(key=record_sort_key)
-
-    grouped_records = [
-        {"day": d, "records": [r for r in week_records if r.get("week_day") == d]}
-        for d in allowed_days
-    ]
-    other_recs = [r for r in week_records if r.get("week_day") not in allowed_days]
-    if other_recs:
-        grouped_records.append({"day": "Другие", "records": other_recs})
+    durations_map = Programmer.compute_week_durations(week_records, week_mode)
+    for rec in week_records:
+        rec["duration_str"] = durations_map.get(int(rec["id"]), "—")
 
     context = {
         "website_return_time": website_return_time,
         "current_dow": current_dow,
         "current_time": current_time,
-        "basement_temp": basement_temp,
+        "now_temperature": now_temperature,
+        "indoor_sensors": indoor_sensors,
+        "main_sensor_id": main_sensor_id,
+        "main_sensor_name": main_sensor_name,
+        "main_sensor_room": main_sensor_room,
+        "main_sensor_branch": main_sensor_branch,
+        "humi_sensor_id": humi_sensor_id,
+        "humi_sensor_room": humi_sensor_room,
+        "humi_sensor_branch": humi_sensor_branch,
+        "humidity_programmer": humidity_programmer,
+        "humidity_min": humidity_min,
+        "humidity_max": humidity_max,
         "temporarily_temp": temporarily_temp,
         "temporarily_time": temporarily_time,
         "const_min": const_min,
@@ -170,7 +227,6 @@ async def get_programmer_page(
         "programmer_mode": programmer_mode,
         "week_mode": week_mode,
         "week_records": week_records,
-        "grouped_records": grouped_records,
         "allowed_days": allowed_days,
         "week_modes_list": list(settings.days_week_mode.keys()),
         "week_days_list": allowed_days,
@@ -199,7 +255,7 @@ async def update_programmer(
     week_temps: List[str] = Form([]),
     programmer: Programmer = Depends(get_programmer),
 ):
-    """Сохранение уставок, флагов режима и строк расписания. Режим дней недели здесь не меняется."""
+    """Save thresholds, programmer mode flags, and weekly schedule rows (relinking next_id)."""
     is_flag_temporarily = bool(flag_temporarily)
     is_flag_const = bool(flag_const)
     is_flag_week = bool(flag_week)
@@ -213,32 +269,30 @@ async def update_programmer(
         if not t_time or t_time in ("00:00", "0"):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Для временного режима с постоянным время не должно быть нулевым или пустым.",
+                detail=t("prog.err_temp_time"),
             )
 
     if is_flag_const:
         if c_min is None or c_max is None:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Поля минимальной и максимальной температуры должны быть заполнены.",
+                detail=t("prog.err_const_required"),
             )
         if c_min >= c_max:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Минимальная температура должна быть строго меньше максимальной.",
+                detail=t("prog.err_const_order"),
             )
 
     if c_min is not None and c_max is not None:
         await programmer.save_programmer_const(c_min, c_max)
 
     if week_ids:
-        parsed_temps = [_parse_float(t) for t in week_temps]
+        parsed_temps = [_parse_float(v) for v in week_temps]
 
-        # Отправленные строки принадлежат ТЕКУЩЕМУ режиму из системной строки id=1,
-        # а не тому, что выбран в селекте. Проверяем дни по режиму самих строк.
-        rows_sys = await db.get("programmer_week", pk=1, pk_col="id", log_to_api=False)
-        sys_row = rows_sys[0] if rows_sys else None
-        rows_mode = _valid_week_mode(sys_row.get("week_mode") if sys_row else None)
+        rows_heat = await db.get("heating_table", pk=1, pk_col="id", log_to_api=False)
+        heat_row = rows_heat[0] if rows_heat else None
+        rows_mode = _valid_week_mode(heat_row.get("week_mode") if heat_row else None)
         allowed = settings.days_week_mode.get(rows_mode, ["Mo_Su"])
 
         if rows_mode == "week":
@@ -266,7 +320,75 @@ async def update_programmer(
         )
 
     await programmer.evaluate()
+    await refresh_header()
+    return RedirectResponse(url="/programmer", status_code=status.HTTP_303_SEE_OTHER)
 
+
+@router.post("/api/programmer/humidity/update")
+async def update_programmer_humidity(
+    humidity_min: Optional[str] = Form(None),
+    humidity_max: Optional[str] = Form(None),
+    humidity_programmer: Optional[str] = Form(None),
+    programmer: Programmer = Depends(get_programmer),
+):
+    """Save humidity programmer enabled state and min/max limits into DB."""
+    h_min = _parse_float(humidity_min)
+    h_max = _parse_float(humidity_max)
+    is_enabled = bool(humidity_programmer)
+
+    if h_min is None or h_max is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=t("prog.err_humi_required"),
+        )
+    if h_min >= h_max:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=t("prog.err_humi_order"),
+        )
+
+    await programmer.save_programmer_humidity(
+        humidity_min=h_min,
+        humidity_max=h_max,
+        humidity_programmer=is_enabled,
+    )
+    await refresh_header()
+    return RedirectResponse(url="/programmer", status_code=status.HTTP_303_SEE_OTHER)
+
+
+@router.post("/api/programmer/sensor/temperature")
+async def select_temperature_sensor(
+    sensor_id: int = Form(...),
+    programmer: Programmer = Depends(get_programmer),
+):
+    """Persist selected primary temperature sensor (role and heating_table pointer) and apply its program."""
+    ok = await programmer.select_primary_sensor(sensor_id, "temperature")
+    if not ok:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=t("prog.err_sensor_invalid"),
+        )
+    await programmer.evaluate()
+    invalidate_climate_cache()
+    await refresh_header()
+    return RedirectResponse(url="/programmer", status_code=status.HTTP_303_SEE_OTHER)
+
+
+@router.post("/api/programmer/sensor/humidity")
+async def select_humidity_sensor(
+    sensor_id: int = Form(...),
+    programmer: Programmer = Depends(get_programmer),
+):
+    """Persist selected primary humidity sensor (role and heating_table pointer) and apply its program."""
+    ok = await programmer.select_primary_sensor(sensor_id, "humidity")
+    if not ok:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=t("prog.err_sensor_invalid"),
+        )
+    await programmer.evaluate()
+    invalidate_climate_cache()
+    await refresh_header()
     return RedirectResponse(url="/programmer", status_code=status.HTTP_303_SEE_OTHER)
 
 
@@ -275,12 +397,10 @@ async def switch_week_mode(
     week_mode: Optional[str] = Form(None),
     programmer: Programmer = Depends(get_programmer),
 ):
-    """
-    Переключение режима дней недели. Записи расписания и уставки не сохраняются.
-    После смены системной строки сразу пересчитываем применяемые пороги отопления.
-    """
+    """Switch active weekday mode in heating_table (id=1) and apply new thresholds."""
     await programmer.update_week_mode(_valid_week_mode(week_mode))
     await programmer.evaluate()
+    await refresh_header()
     return RedirectResponse(url="/programmer", status_code=status.HTTP_303_SEE_OTHER)
 
 
@@ -288,14 +408,20 @@ async def switch_week_mode(
 async def add_programmer_week_row(
     programmer: Programmer = Depends(get_programmer),
 ):
-    """Добавление новой строки в расписание programmer_week. Режим берётся из системной строки id=1."""
-    rows_sys = await db.get("programmer_week", pk=1, pk_col="id", log_to_api=False)
-    sys_row = rows_sys[0] if rows_sys else None
-    mode = _valid_week_mode(sys_row.get("week_mode") if sys_row else None)
+    """Add a new schedule row to `programmer_week` for the active `week_mode`."""
+    rows_heat = await db.get("heating_table", pk=1, pk_col="id", log_to_api=False)
+    heat_row = rows_heat[0] if rows_heat else None
+    mode = _valid_week_mode(heat_row.get("week_mode") if heat_row else None)
     day = settings.days_week_mode.get(mode, ["Mo_Su"])[0]
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
+    main_sensor_id, _ = await programmer.get_active_sensor_ids()
+    if main_sensor_id is None:
+        api_log.warning("Cannot add weekly row: no active temperature sensor.")
+        return RedirectResponse(url="/programmer", status_code=status.HTTP_303_SEE_OTHER)
+
     new_record = {
+        "name_id": main_sensor_id,
         "week_mode": mode,
         "week_day": day,
         "week_time": "23:59",
@@ -304,6 +430,8 @@ async def add_programmer_week_row(
     }
 
     await programmer.add_programmer_week_row(new_record)
+    await programmer.evaluate()
+    await refresh_header()
     return RedirectResponse(url="/programmer", status_code=status.HTTP_303_SEE_OTHER)
 
 
@@ -312,8 +440,10 @@ async def delete_programmer_week_row(
     row_id: int,
     programmer: Programmer = Depends(get_programmer),
 ):
-    """Удаление строки из расписания programmer_week. Системная строка id=1 не удаляется."""
-    if row_id > 1:
+    """Delete a schedule row from `programmer_week` by id (keeping at least 1 row per mode)."""
+    if row_id >= 1:
         await programmer.delete_programmer_week_row(row_id)
+        await programmer.evaluate()
+        await refresh_header()
 
     return RedirectResponse(url="/programmer", status_code=status.HTTP_303_SEE_OTHER)

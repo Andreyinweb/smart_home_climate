@@ -1,0 +1,188 @@
+<!-- templates/legacy/sensors.html -->
+{% extends base_template %}
+
+{% block title %}{{ t('sensors.title_legacy') }}{% endblock %}
+
+{% block content %}
+
+{% if is_first_setup %}
+<div class="card">
+    <div class="card-header">
+        <span class="card-title">{{ t('sensors.first_setup_title') }}</span>
+    </div>
+    <p class="text-gray">{{ t('sensors.first_setup_desc_legacy') }}</p>
+</div>
+{% endif %}
+
+{% if error_message %}
+<div class="card navbar-error">
+    <strong>{{ t('common.error') }}:</strong> {{ error_message }}
+</div>
+{% endif %}
+
+<form action="/api/sensors/save" method="POST" class="settings-form">
+
+    <!-- OUTDOOR SENSOR (ID=1, FIXED ROLE/NAME) -->
+    <div class="card">
+        <div class="card-header">
+            <span class="card-title">#1 · {{ street_sensor.name }}</span>
+            <span class="badge badge-green">{{ t('sensors.role_badge_short', role=street_sensor.role) }}</span>
+        </div>
+
+        <div class="form-group">
+            <label for="street_is_real" class="form-label">{{ t('sensors.source') }}:</label>
+            <select id="street_is_real" name="street_is_real" class="input-field">
+                <option value="0" {% if not street_sensor.is_real %}selected{% endif %}>{{ t('sensors.source_virtual_weather') }}</option>
+                <option value="1" {% if street_sensor.is_real %}selected{% endif %}>{{ t('sensors.source_physical_ble') }}</option>
+            </select>
+        </div>
+
+        <div class="form-group">
+            <label for="street_mac" class="form-label">{{ t('sensors.mac_hint_street') }}</label>
+            <input type="text" id="street_mac" name="street_mac" class="input-field" value="{{ street_sensor.mac }}" placeholder="AA:BB:CC:DD:EE:FF">
+        </div>
+    </div>
+
+    <!-- EXISTING OR FIRST-DRAFT INDOOR SENSORS (ID >= 2) -->
+    {% for s in indoor_sensors %}
+    {% set idx = loop.index0 %}
+    <div class="card{% if not s.enabled %} programmer-block disabled-block{% endif %}">
+        <input type="hidden" name="row_index" value="{{ idx }}">
+        <input type="hidden" name="s_{{ idx }}_id" value="{{ s.id }}">
+
+        <div class="card-header">
+            <span class="card-title">#{{ s.id }}{% if s.id == 2 %} · {{ t('sensors.main_badge') }}{% endif %}</span>
+            {% if s.id > 2 and not s.is_new %}
+            <button type="submit" formaction="/api/sensors/{{ s.id }}/disable" formnovalidate class="btn btn-stop btn-sm-legacy">{{ t('sensors.disable') }}</button>
+            {% endif %}
+        </div>
+
+        <div class="form-group">
+            <label for="s_{{ idx }}_name" class="form-label">{{ t('sensors.name') }}:</label>
+            <input type="text" id="s_{{ idx }}_name" name="s_{{ idx }}_name" class="input-field" value="{{ s.name }}" placeholder="{{ t('sensors.name_placeholder') }}" required>
+        </div>
+
+        <div class="form-group">
+            <label for="s_{{ idx }}_room" class="form-label">{{ t('sensors.room') }}:</label>
+            <input type="text" id="s_{{ idx }}_room" name="s_{{ idx }}_room" class="input-field" value="{{ s.room }}" placeholder="{{ t('sensors.room') }}">
+        </div>
+
+        <div class="form-group">
+            <label for="s_{{ idx }}_is_real" class="form-label">{{ t('sensors.source') }}:</label>
+            <select id="s_{{ idx }}_is_real" name="s_{{ idx }}_is_real" class="input-field">
+                <option value="1" {% if s.is_real %}selected{% endif %}>{{ t('sensors.source_physical_short') }}</option>
+                <option value="0" {% if not s.is_real %}selected{% endif %}>{{ t('sensors.source_virtual_short') }}</option>
+            </select>
+        </div>
+
+        <div class="form-group">
+            <label for="s_{{ idx }}_mac" class="form-label">{{ t('sensors.mac_hint_indoor') }}</label>
+            <input type="text" id="s_{{ idx }}_mac" name="s_{{ idx }}_mac" class="input-field" value="{{ s.mac }}" placeholder="AA:BB:CC:DD:EE:FF">
+        </div>
+
+        <div class="form-group">
+            <label for="s_{{ idx }}_role" class="form-label">{{ t('sensors.role') }}:</label>
+            <select id="s_{{ idx }}_role" name="s_{{ idx }}_role" class="input-field">
+                {% for role_opt in roles %}
+                <option value="{{ role_opt }}" {% if s.role == role_opt %}selected{% endif %}>{{ t('role.' ~ role_opt) }}</option>
+                {% endfor %}
+            </select>
+        </div>
+
+        <div class="form-group">
+            <label for="s_{{ idx }}_height" class="form-label">{{ t('sensors.height') }}:</label>
+            <input type="number" step="0.1" id="s_{{ idx }}_height" name="s_{{ idx }}_height" class="input-field" value="{{ s.height }}" required>
+        </div>
+
+        <div class="form-group">
+            <label for="s_{{ idx }}_branch" class="form-label">{{ t('sensors.branch') }}:</label>
+            <input type="number" min="0" id="s_{{ idx }}_branch" name="s_{{ idx }}_branch" class="input-field" value="{{ s.branch }}" required>
+        </div>
+
+        <div class="form-group">
+            <label for="s_{{ idx }}_sort_order" class="form-label">{{ t('sensors.sort_order') }}:</label>
+            <input type="number" min="0" id="s_{{ idx }}_sort_order" name="s_{{ idx }}_sort_order" class="input-field" value="{{ s.sort_order }}" required>
+        </div>
+
+        {% if s.id == 2 %}
+        <input type="hidden" name="s_{{ idx }}_enabled" value="1">
+        <div class="badge badge-green">{{ t('sensors.active_required') }}</div>
+        {% else %}
+        <div class="form-group checkbox-row">
+            <input type="checkbox" id="s_{{ idx }}_enabled" name="s_{{ idx }}_enabled" value="1" class="checkbox-lg" {% if s.enabled %}checked{% endif %}>
+            <label for="s_{{ idx }}_enabled" class="form-label-inline">{{ t('sensors.active_archive') }}</label>
+        </div>
+        {% endif %}
+    </div>
+    {% endfor %}
+
+    <!-- OPTIONAL NEW SENSOR CARD (NO JS REQUIRED) -->
+    <div class="card">
+        <input type="hidden" name="row_index" value="new">
+        <input type="hidden" name="s_new_id" value="{{ empty_new_sensor.id }}">
+        <input type="hidden" name="s_new_optional" value="1">
+
+        <div class="card-header">
+            <span class="card-title">{{ t('sensors.add_new_card', id=empty_new_sensor.id) }}</span>
+            <span class="badge badge-gray">{{ t('common.optional') }}</span>
+        </div>
+
+        <div class="form-group">
+            <label for="s_new_name" class="form-label">{{ t('sensors.name') }}:</label>
+            <input type="text" id="s_new_name" name="s_new_name" class="input-field" placeholder="{{ t('sensors.name_optional_placeholder') }}">
+        </div>
+
+        <div class="form-group">
+            <label for="s_new_room" class="form-label">{{ t('sensors.room') }}:</label>
+            <input type="text" id="s_new_room" name="s_new_room" class="input-field" placeholder="{{ t('sensors.room') }}">
+        </div>
+
+        <div class="form-group">
+            <label for="s_new_is_real" class="form-label">{{ t('sensors.source') }}:</label>
+            <select id="s_new_is_real" name="s_new_is_real" class="input-field">
+                <option value="1" selected>{{ t('sensors.source_physical_short') }}</option>
+                <option value="0">{{ t('sensors.source_virtual_short') }}</option>
+            </select>
+        </div>
+
+        <div class="form-group">
+            <label for="s_new_mac" class="form-label">{{ t('sensors.mac') }}:</label>
+            <input type="text" id="s_new_mac" name="s_new_mac" class="input-field" placeholder="AA:BB:CC:DD:EE:FF">
+        </div>
+
+        <div class="form-group">
+            <label for="s_new_role" class="form-label">{{ t('sensors.role') }}:</label>
+            <select id="s_new_role" name="s_new_role" class="input-field">
+                {% for role_opt in roles %}
+                <option value="{{ role_opt }}">{{ t('role.' ~ role_opt) }}</option>
+                {% endfor %}
+            </select>
+        </div>
+
+        <div class="form-group">
+            <label for="s_new_height" class="form-label">{{ t('sensors.height') }}:</label>
+            <input type="number" step="0.1" id="s_new_height" name="s_new_height" class="input-field" value="0.0">
+        </div>
+
+        <div class="form-group">
+            <label for="s_new_branch" class="form-label">{{ t('sensors.branch') }}:</label>
+            <input type="number" min="0" id="s_new_branch" name="s_new_branch" class="input-field" value="0">
+        </div>
+
+        <div class="form-group">
+            <label for="s_new_sort_order" class="form-label">{{ t('sensors.sort_order') }}:</label>
+            <input type="number" min="0" id="s_new_sort_order" name="s_new_sort_order" class="input-field" value="{{ empty_new_sensor.sort_order }}">
+        </div>
+
+        <div class="form-group checkbox-row">
+            <input type="checkbox" id="s_new_enabled" name="s_new_enabled" value="1" class="checkbox-lg" checked>
+            <label for="s_new_enabled" class="form-label-inline">{{ t('sensors.active') }}</label>
+        </div>
+    </div>
+
+    <div class="form-actions">
+        <button type="submit" class="btn btn-primary">{{ t('sensors.save_btn') }}</button>
+    </div>
+</form>
+
+{% endblock %}

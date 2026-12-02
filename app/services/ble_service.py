@@ -2,63 +2,63 @@
 
 import asyncio
 import logging
-import struct
-from typing import Any, Dict, Optional, Tuple
 import random
+import struct
+from typing import Any, Dict, List, Optional, Tuple
 
 from bleak import BleakClient
 
-from app.core.config import settings as config_settings
+from app.db import crud
 from app.schemas.settings_schema import SystemSettings
 
 work_log = logging.getLogger("climat_app.ble_service")
 
-# UUID характеристики получения показаний в реальном времени Xiaomi LYWSD03MMC
+# Real-time measurement characteristic UUID for Xiaomi LYWSD03MMC
 REALTIME_DATA_CHAR = "ebe0ccc1-7a0a-4b0c-8a1a-6ff2997da3a6"
 
 
-def fake_sensor_data() -> Dict[str, float]:
-    """Имитация read_single_sensor для датчика пола."""
-    fail_rate = 0.0  # 0.2 = 20% вызовов упадут (проверка retry)
-    t_min, t_max = 17.2, 18.8  # температура, °C
-    h_min, h_max = 62, 67  # влажность, %
-    v_min, v_max = 2.90, 3.00  # напряжение, В
-    drift = 0.5  # шаг случайного блуждания (доля диапазона)
-    pull = 0.5  # возврат к середине диапазона
-
-    # if random.random() < fail_rate:
-    #     raise ConnectionError("Имитация сбоя BLE")
-
-    st = fake_sensor_data.__dict__.setdefault(
-        "state", [(t_min + t_max) / 2, (h_min + h_max) / 2]
-    )
-    for i, (lo, hi) in enumerate(((t_min, t_max), (h_min, h_max))):
-        st[i] = min(
-            hi,
-            max(
-                lo,
-                st[i]
-                + ((lo + hi) / 2 - st[i]) * pull
-                + random.gauss(0, (hi - lo) * drift),
-            ),
-        )
-    return {
-        "temp": round(st[0], 1),
-        "humi": float(round(st[1])),
-        "voltage": round(random.uniform(v_min, v_max), 3),
-    }
+# def fake_sensor_data() -> Dict[str, float]:
+#     """Debug stub simulating read_single_sensor for local testing without hardware."""
+#     fail_rate = 0.0  # 0.2 = 20% of calls fail (retry test)
+#     t_min, t_max = 17.2, 18.8  # temperature, C
+#     h_min, h_max = 62, 67  # relative humidity, %
+#     v_min, v_max = 2.90, 3.00  # battery voltage, V
+#     drift = 0.5  # random walk step (fraction of range)
+#     pull = 0.5  # mean reversion pull toward midpoint
+#
+#     # if random.random() < fail_rate:
+#     #     raise ConnectionError("Simulated BLE failure")
+#
+#     st = fake_sensor_data.__dict__.setdefault(
+#         "state", [(t_min + t_max) / 2, (h_min + h_max) / 2]
+#     )
+#     for i, (lo, hi) in enumerate(((t_min, t_max), (h_min, h_max))):
+#         st[i] = min(
+#             hi,
+#             max(
+#                 lo,
+#                 st[i]
+#                 + ((lo + hi) / 2 - st[i]) * pull
+#                 + random.gauss(0, (hi - lo) * drift),
+#             ),
+#         )
+#     return {
+#         "temp": round(st[0], 1),
+#         "humi": float(round(st[1])),
+#         "voltage": round(random.uniform(v_min, v_max), 3),
+#     }
 
 
 def _parse_xiaomi_packet(
     data: bytes,
 ) -> Tuple[Optional[float], Optional[float], Optional[float]]:
     """
-    Разбор 5-байтового пакета Xiaomi LYWSD03MMC (температура, влажность, напряжение).
+    Parse 5-byte Xiaomi LYWSD03MMC notification packet (temperature, humidity, battery voltage).
 
-    Структура пакета:
-    - Байты 0-1: Температура (signed short, x100, little-endian)
-    - Байт 2: Относительная влажность (unsigned char)
-    - Байты 3-4: Напряжение батареи (unsigned short, mV, x1000, little-endian)
+    Packet layout:
+    - Bytes 0-1: Temperature (signed short, x100, little-endian)
+    - Byte 2: Relative humidity (unsigned char)
+    - Bytes 3-4: Battery voltage (unsigned short, mV, x1000, little-endian)
     """
     if len(data) >= 5:
         try:
@@ -67,7 +67,7 @@ def _parse_xiaomi_packet(
             voltage = struct.unpack("<H", data[3:5])[0] / 1000.0
             return round(temp, 1), round(humi, 1), round(voltage, 3)
         except Exception as e:
-            work_log.debug(f"Ошибка распаковки BLE-пакета: {e}")
+            work_log.debug(f"Failed to unpack BLE packet: {e}")
             return None, None, None
     return None, None, None
 
@@ -76,19 +76,19 @@ async def read_single_sensor(
     mac_address: str, connection_timeout: float = 15.0, read_timeout: float = 10.0
 ) -> Dict[str, float]:
     """
-    Подключается к BLE-датчику по MAC-адресу и считывает текущие климатические параметры.
+    Connect to a BLE sensor by MAC address and read current climate values.
 
     Returns:
-        Dict с ключами 'temp', 'humi', 'voltage'.
+        Dict with keys 'temp', 'humi', and 'voltage'.
     """
-    # Заглушка датчиков
+    # Debug stub:
     # return fake_sensor_data()
 
     data_received = asyncio.Event()
     result: Dict[str, float] = {}
     mac = str(mac_address).strip()
 
-    def notification_handler(_, data: bytes):
+    def notification_handler(_, data: bytes) -> None:
         temp, humi, voltage = _parse_xiaomi_packet(data)
         if temp is not None:
             result["temp"] = temp
@@ -98,7 +98,7 @@ async def read_single_sensor(
 
     async with BleakClient(mac, timeout=connection_timeout) as client:
         if not client.is_connected:
-            raise ConnectionError("Соединение с BLE-устройством не установлено")
+            raise ConnectionError("BLE connection was not established")
 
         await client.start_notify(REALTIME_DATA_CHAR, notification_handler)
         try:
@@ -109,65 +109,98 @@ async def read_single_sensor(
     return result
 
 
-async def fetch_all_ble_sensors(sys_settings: SystemSettings) -> Dict[str, Any]:
+async def fetch_all_ble_sensors(
+    sys_settings: Optional[SystemSettings] = None,
+    sensors: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[int, Dict[str, Any]]:
     """
-    Опрашивает все активные датчики согласно sys_settings.mode и mac_dict из конфигурации.
+    Poll all active physical BLE sensors from name_sensor (enabled=1, is_real=1).
 
-    Возвращает словарь с ключами формата:
-    {sensor_name}_temp, {sensor_name}_humi, {sensor_name}_voltage.
+    Returns:
+        Dict keyed by sensor_id: {sensor_id: {"temp": ..., "humi": ..., "voltage": ...}}.
     """
-    # Выделяем список датчиков в нижнем регистре (например: ['basement', 'street', 'floor'])
-    sensor_names = [
-        part.strip().lower() for part in sys_settings.mode.split("_") if part.strip()
-    ]
-
-    # Считываем словарь MAC-адресов {'basement': '...', 'street': '...', ...}
-    mac_dict = config_settings.mac_dict
-
-    all_data: Dict[str, Any] = {}
-    successful_sensors = []
-
-    for sensor_name in sensor_names:
-        # Ищем MAC в mac_dict или напрямую через атрибут <sensor>_mac в config_settings
-        mac = mac_dict.get(sensor_name) or getattr(
-            config_settings, f"{sensor_name}_mac", None
+    if sensors is None:
+        sensors = await crud.get(
+            "name_sensor",
+            where={"enabled": 1, "is_real": 1},
+            order_col="sort_order",
+            order_asc=True,
         )
+    else:
+        sensors = [
+            s
+            for s in sensors
+            if bool(s.get("enabled", 1)) and bool(s.get("is_real", 0))
+        ]
+
+    sensors = sorted(
+        sensors, key=lambda r: (int(r.get("sort_order", 0) or 0), int(r["id"]))
+    )
+    max_retries = int(getattr(sys_settings, "max_retries", 5) or 5)
+
+    all_data: Dict[int, Dict[str, Any]] = {}
+    successful_labels: List[str] = []
+
+    for sensor in sensors:
+        sensor_id = int(sensor["id"])
+        sensor_name = str(sensor.get("name") or f"id={sensor_id}")
+        mac = str(sensor.get("mac") or "").strip()
 
         if not mac:
-            work_log.warning(f"[{sensor_name}] MAC-адрес не найден в конфигурации.")
+            work_log.warning(
+                f"[{sensor_name} (#{sensor_id})] Physical sensor has no MAC address configured.",
+                extra={
+                    "i18n_key": "log.ble_no_mac",
+                    "i18n_params": {"name": sensor_name, "id": sensor_id},
+                },
+            )
             continue
 
-        data = {}
+        data: Dict[str, float] = {}
         retries = 0
 
-        while "temp" not in data and retries < sys_settings.max_retries:
+        while "temp" not in data and retries < max_retries:
             retries += 1
             try:
                 data = await read_single_sensor(mac)
             except Exception as e:
                 err_msg = str(e).strip() or type(e).__name__
                 work_log.debug(
-                    f"[{sensor_name}] Попытка {retries}/{sys_settings.max_retries} не удалась: {err_msg}"
+                    f"[{sensor_name} (#{sensor_id})] Attempt {retries}/{max_retries} failed: {err_msg}"
                 )
                 await asyncio.sleep(1)
 
-        if data and "temp" in data:
-            for key, val in data.items():
-                all_data[f"{sensor_name}_{key}"] = val
-            successful_sensors.append(sensor_name)
+        if data and "temp" in data and "humi" in data:
+            all_data[sensor_id] = {
+                "temp": data["temp"],
+                "humi": data["humi"],
+                "voltage": data.get("voltage", 0.0),
+                "sensor_or_calc": True,
+            }
+            successful_labels.append(f"{sensor_name}(#{sensor_id})")
             work_log.debug(
-                f"[{sensor_name}] T={data['temp']}°C, H={data['humi']}%, V={data['voltage']}V (попытка {retries})"
+                f"[{sensor_name} (#{sensor_id})] T={data['temp']}C, H={data['humi']}%, "
+                f"V={data.get('voltage', 0.0)}V (attempt {retries})"
             )
         else:
             work_log.error(
-                f"[{sensor_name}] Не удалось получить данные за {retries} попыток."
+                f"[{sensor_name} (#{sensor_id})] Failed to read BLE data after {retries} attempts.",
+                extra={
+                    "i18n_key": "log.ble_read_failed",
+                    "i18n_params": {"name": sensor_name, "id": sensor_id, "retries": retries},
+                },
             )
 
         await asyncio.sleep(1)
 
-    if successful_sensors:
-        work_log.info(f"Датчики [{', '.join(successful_sensors)}]: значения получены.")
+    if successful_labels:
+        work_log.info(f"BLE sensors polled [{', '.join(successful_labels)}].")
+    elif sensors:
+        work_log.error(
+            "Failed to receive data from any physical BLE sensor.",
+            extra={"i18n_key": "log.ble_all_failed"},
+        )
     else:
-        work_log.error("Ни с одного BLE-датчика не удалось получить данные.")
+        work_log.info("No active physical BLE sensors configured in name_sensor.")
 
     return all_data

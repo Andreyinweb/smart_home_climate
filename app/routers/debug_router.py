@@ -1,5 +1,6 @@
 # app/routers/debug_router.py
 
+import asyncio
 from collections import deque
 import logging
 from pathlib import Path
@@ -11,9 +12,12 @@ from fastapi.templating import Jinja2Templates
 
 from app.core.config import AppEnv, settings
 from app.core.db_settings import get_settings_db
+from app.core.languages import t
 from app.dependencies import get_template_path, get_templates
 
 api_log = logging.getLogger("api_app.routers.debug_router")
+
+LOG_LINES_LIMIT = 100
 
 router = APIRouter(
     prefix="/debug",
@@ -22,24 +26,26 @@ router = APIRouter(
 
 
 def verify_development_mode() -> None:
-    """Проверка работы приложения исключительно в режиме DEVELOPMENT."""
+    """Allow access only in non-production environments."""
     if settings.app_env == AppEnv.PRODUCTION:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Страница не найдена",
+            detail=t("err.404"),
         )
 
 
-def read_last_lines(file_path: Path, max_lines: int = 300) -> List[str]:
-    """Считывает последние N строк из файла лога."""
-    if not file_path or not file_path.exists():
-        return [f"Файл лога не найден по пути: {file_path}"]
+def read_last_lines(file_path: Optional[Path], max_lines: int = 300) -> List[str]:
+    """Read the last N lines from a log file."""
+    if max_lines <= 0:
+        return []
+    if not file_path or not file_path.is_file():
+        return [f"Log file not found: {file_path}"]
 
     try:
         with open(file_path, "r", encoding="utf-8", errors="replace") as f:
             return list(deque(f, maxlen=max_lines))
-    except Exception as e:
-        return [f"Ошибка при чтении файла лога: {e}"]
+    except Exception as exc:
+        return [f"Failed to read log file: {exc}"]
 
 
 async def render_log_page(
@@ -51,11 +57,13 @@ async def render_log_page(
     default_name: str,
     log_url: str,
 ) -> Any:
-    """Общий рендер страницы лога: последние 100 строк файла в одном шаблоне logs.html."""
-    sys_settings = await get_settings_db()
-    website_return_time = getattr(sys_settings, "website_return_time", 60)
+    """Render the last LOG_LINES_LIMIT lines of a log file using logs.html."""
+    sys_settings = await get_settings_db(log_to_api=True)
+    website_return_time = getattr(
+        sys_settings, "website_return_time", settings.website_return_time
+    )
 
-    log_lines = read_last_lines(log_path, max_lines=100)
+    log_lines = await asyncio.to_thread(read_last_lines, log_path, LOG_LINES_LIMIT)
 
     context = {
         "website_return_time": website_return_time,
@@ -77,14 +85,14 @@ async def render_log_page(
     "/work-log",
     response_class=HTMLResponse,
     dependencies=[Depends(verify_development_mode)],
-    summary="Просмотр Work Log",
+    summary="View Work Log",
 )
 async def get_work_log(
     request: Request,
     templates: Jinja2Templates = Depends(get_templates),
 ) -> Any:
-    """Отображение последних 100 строк файла work_log.log."""
-    api_log.info("GET /debug/work-log -> просмотр лога основной логики")
+    """Render the last 100 lines of work_log.log."""
+    api_log.info("GET /debug/work-log -> opening main worker log")
     return await render_log_page(
         request,
         templates,
@@ -99,14 +107,14 @@ async def get_work_log(
     "/api-log",
     response_class=HTMLResponse,
     dependencies=[Depends(verify_development_mode)],
-    summary="Просмотр API Log",
+    summary="View API Log",
 )
 async def get_api_log(
     request: Request,
     templates: Jinja2Templates = Depends(get_templates),
 ) -> Any:
-    """Отображение последних 100 строк файла api_log.log."""
-    api_log.info("GET /debug/api-log -> просмотр лога веб-сервера")
+    """Render the last 100 lines of api_log.log."""
+    api_log.info("GET /debug/api-log -> opening web server log")
     return await render_log_page(
         request,
         templates,

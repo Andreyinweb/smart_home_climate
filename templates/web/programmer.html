@@ -1,156 +1,349 @@
 {# templates/web/programmer.html #}
 {% extends "web/base.html" %}
 
-{% block title %}Программатор{% endblock %}
+{% block title %}{{ t('prog.title') }}{% endblock %}
 
 {% block content %}
 
 <div class="page-head">
-    <h1>Программатор</h1>
+    <h1>{{ t('prog.title') }}</h1>
 </div>
 
-<form action="/api/programmer/update" method="post" id="programmerForm" class="stack" onsubmit="return validateForm(event)">
-
-    <!-- ВРЕМЕННО -->
-    <section class="card" id="block_temporarily">
-        <div class="mode-head">
-            <label class="mode">
-                <input type="checkbox" id="flag_temporarily" name="flag_temporarily" {% if flag_temporarily %}checked{% endif %} onchange="toggleMode('temporarily')">
-                Временно
-            </label>
-        </div>
-        <div class="fields">
-            <div class="field">
-                <span class="label">Температура, °C</span>
-                <input type="number" id="temporarily_temp" name="temporarily_temp" class="inp"
-                       value="{{ '%.1f'|format(temporarily_temp) if temporarily_temp is defined and temporarily_temp is not none else '20.0' }}"
-                       step="0.1" min="15.0" max="30.0">
+<div class="stack">
+    <!-- Primary indoor temperature sensor selector -->
+    <section class="card">
+        <div class="sensor-bar">
+            <div class="field sensor-main">
+                <label class="label" for="temp_sensor_select">{{ t('prog.temp_sensor') }}</label>
+                <select id="temp_sensor_select" class="inp" onchange="selectSensor('tempSensorForm', 'temp_sensor_target', this, 'temp_sensor_room', 'temp_sensor_branch')">
+                    {% for s in indoor_sensors %}
+                    <option value="{{ s.id }}" data-room="{{ s.room }}" data-branch="{{ s.branch }}" {% if s.id == main_sensor_id %}selected{% endif %}>{{ s.name }}</option>
+                    {% endfor %}
+                </select>
             </div>
-            <div class="field">
-                <span class="label">Время окончания</span>
-                <input type="time" id="temporarily_time" name="temporarily_time" class="inp"
-                       value="{{ temporarily_time if temporarily_time else '' }}">
-            </div>
+            <span class="sensor-txt sensor-room" id="temp_sensor_room">{{ main_sensor_room }}</span>
+            <span class="sensor-txt sensor-branch">{{ t('prog.branch') }} <span id="temp_sensor_branch">{{ main_sensor_branch }}</span></span>
         </div>
     </section>
 
-    <!-- ПОСТОЯННО -->
-    <section class="card" id="block_const">
-        <div class="mode-head">
-            <label class="mode">
-                <input type="checkbox" id="flag_const" name="flag_const" {% if flag_const %}checked{% endif %} onchange="toggleMode('const')">
-                Постоянно
-            </label>
-        </div>
-        <div class="fields">
-            <div class="field">
-                <span class="label">Мин., °C</span>
-                <input type="number" id="const_min" name="const_min" class="inp"
-                       value="{{ '%.1f'|format(const_min) if const_min is defined and const_min is not none else '18.0' }}"
-                       step="0.1" min="15.0" max="30.0">
-            </div>
-            <div class="field">
-                <span class="label">Макс., °C</span>
-                <input type="number" id="const_max" name="const_max" class="inp"
-                       value="{{ '%.1f'|format(const_max) if const_max is defined and const_max is not none else '24.0' }}"
-                       step="0.1" min="15.0" max="30.0">
-            </div>
-        </div>
-    </section>
+    <form action="/api/programmer/update" method="post" id="programmerForm" class="stack" onsubmit="return validateForm(event)"
+          data-week-mode="{{ week_mode }}"
+          data-allowed-days="{{ allowed_days|join(',') }}"
+          data-msg-confirm-switch="{{ t('prog.confirm_switch') }}"
+          data-msg-err-temp-time="{{ t('prog.err_temp_time') }}"
+          data-msg-err-const-min-max="{{ t('prog.err_const_min_max') }}">
 
-    <!-- ПО НЕДЕЛЕ -->
-    <section class="card" id="block_week">
-        <div class="mode-head">
-            <label class="mode">
-                <input type="checkbox" id="flag_week" name="flag_week" {% if flag_week %}checked{% endif %} onchange="toggleMode('week')">
-                По неделе
-            </label>
-            <!-- Select без name: не уходит с основной формой, смена режима идёт отдельным запросом -->
-            <select id="week_mode" class="inp sel-mode" data-current="{{ week_mode }}" onchange="switchWeekMode(this)">
-                {% for m in week_modes_list %}
-                <option value="{{ m }}" {% if m == week_mode %}selected{% endif %}>{{ m }}</option>
-                {% endfor %}
-            </select>
+        <!-- TEMPORARILY + CONSTANT (50% / 50%) -->
+        <div class="prog-split">
+            <section class="card" id="block_temporarily">
+                <div class="mode-head">
+                    <label class="mode">
+                        <input type="checkbox" id="flag_temporarily" name="flag_temporarily" {% if flag_temporarily %}checked{% endif %} onchange="toggleMode('temporarily')">
+                        {{ t('prog.temporarily') }}
+                    </label>
+                </div>
+                <div class="fields">
+                    <div class="field">
+                        <span class="label">{{ t('prog.temp_c') }}</span>
+                        <input type="number" id="temporarily_temp" name="temporarily_temp" class="inp"
+                               value="{{ '%.1f'|format(temporarily_temp) if temporarily_temp is defined and temporarily_temp is not none else '20.0' }}"
+                               step="0.1" min="15.0" max="30.0">
+                    </div>
+                    <div class="field">
+                        <span class="label">{{ t('prog.end_time') }}</span>
+                        <input type="time" id="temporarily_time" name="temporarily_time" class="inp"
+                               value="{{ temporarily_time if temporarily_time else '' }}">
+                    </div>
+                </div>
+            </section>
+
+            <section class="card" id="block_const">
+                <div class="mode-head">
+                    <label class="mode">
+                        <input type="checkbox" id="flag_const" name="flag_const" {% if flag_const %}checked{% endif %} onchange="toggleMode('const')">
+                        {{ t('prog.const') }}
+                    </label>
+                </div>
+                <div class="fields">
+                    <div class="field">
+                        <span class="label">{{ t('prog.min_c') }}</span>
+                        <input type="number" id="const_min" name="const_min" class="inp"
+                               value="{{ '%.1f'|format(const_min) if const_min is defined and const_min is not none else '18.0' }}"
+                               step="0.1" min="15.0" max="30.0">
+                    </div>
+                    <div class="field">
+                        <span class="label">{{ t('prog.max_c') }}</span>
+                        <input type="number" id="const_max" name="const_max" class="inp"
+                               value="{{ '%.1f'|format(const_max) if const_max is defined and const_max is not none else '24.0' }}"
+                               step="0.1" min="15.0" max="30.0">
+                    </div>
+                </div>
+            </section>
         </div>
 
-        {% if week_records %}
-            {% for group in grouped_records %}
-            <div class="day-head label">Дни: {{ group.day }}</div>
-            {% if group.records %}
-            <table class="t wk">
+        <!-- WEEKLY -->
+        <section class="card" id="block_week">
+            <div class="mode-head">
+                <label class="mode">
+                    <input type="checkbox" id="flag_week" name="flag_week" {% if flag_week %}checked{% endif %} onchange="toggleMode('week')">
+                    {{ t('prog.week') }}
+                </label>
+                <!-- Select without name: excluded from main form submit; switching sends a separate request -->
+                <select id="week_mode" class="inp sel-mode" data-current="{{ week_mode }}" onchange="switchWeekMode(this)">
+                    {% for m in week_modes_list %}
+                    <option value="{{ m }}" {% if m == week_mode %}selected{% endif %}>{{ t('week_mode.' ~ m) }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+
+            {% if week_records %}
+            <table class="t wk" id="weekTable">
                 <thead>
-                    <tr><th>День</th><th>Время</th><th>Т, °C</th><th></th></tr>
+                    <tr>
+                        <th>{{ t('prog.col_day') }}</th>
+                        <th>{{ t('prog.col_time') }}</th>
+                        <th>{{ t('prog.col_duration') }}</th>
+                        <th>{{ t('prog.col_temp') }}</th>
+                        <th></th>
+                    </tr>
                 </thead>
                 <tbody>
-                    {% for row in group.records %}
-                    <tr class="{% if flag_week and active_row_id is not none and row.id == active_row_id %}active-row{% endif %}">
+                    {% for row in week_records %}
+                    <tr class="{% if flag_week and active_row_id is not none and row.id == active_row_id %}active-row{% endif %}" data-row-id="{{ row.id }}">
                         <td>
                             <input type="hidden" name="week_ids" value="{{ row.id }}">
                             {% if week_mode == 'week' %}
                             <select class="inp" disabled data-locked="true">
-                                <option value="Mo_Su" selected>Mo_Su</option>
+                                <option value="Mo_Su" selected>{{ t('wday.Mo_Su') }}</option>
                             </select>
                             <input type="hidden" name="week_days" value="Mo_Su">
                             {% else %}
-                            <select name="week_days" class="inp">
+                            <select name="week_days" class="inp" onchange="recomputeDurations()">
                                 {% for d in allowed_days %}
-                                <option value="{{ d }}" {% if d == row.week_day %}selected{% endif %}>{{ d }}</option>
+                                <option value="{{ d }}" {% if d == row.week_day %}selected{% endif %}>{{ t('wday.' ~ d) }}</option>
                                 {% endfor %}
                             </select>
                             {% endif %}
                         </td>
-                        <td><input type="time" name="week_times" value="{{ row.week_time }}" class="inp"></td>
+                        <td><input type="time" name="week_times" value="{{ row.week_time }}" class="inp" oninput="recomputeDurations()"></td>
+                        <td><span class="wk-dur">{{ row.duration_str }}</span></td>
                         <td>
                             <input type="number" name="week_temps" class="inp"
                                    value="{{ '%.1f'|format(row.week_temperature) if row.week_temperature is not none else '20.0' }}"
                                    step="0.1" min="15.0" max="30.0">
                         </td>
                         <td>
-                            <button type="submit" formaction="/api/programmer/week/delete/{{ row.id }}" class="btn-del" title="Удалить строку" aria-label="Удалить строку">{{ ico('close') }}</button>
+                            <button type="submit" formaction="/api/programmer/week/delete/{{ row.id }}" class="btn-del" title="{{ t('prog.delete_row_title') }}" aria-label="{{ t('prog.delete_row_title') }}">{{ ico('close') }}</button>
                         </td>
                     </tr>
                     {% endfor %}
                 </tbody>
             </table>
             {% else %}
-            <div class="empty label">Записи отсутствуют</div>
+            <div class="empty label">{{ t('prog.no_records_mode', mode=t('week_mode.' ~ week_mode)) }}</div>
             {% endif %}
-            {% endfor %}
-        {% else %}
-        <div class="empty label">Записи для режима {{ week_mode }} отсутствуют.</div>
-        {% endif %}
 
-        <button type="submit" formaction="/api/programmer/week/add" class="btn-add" title="Добавить строку" aria-label="Добавить строку">+ Добавить строку</button>
-    </section>
+            <button type="submit" formaction="/api/programmer/week/add" class="btn-add" title="{{ t('prog.add_row_title') }}" aria-label="{{ t('prog.add_row_title') }}">{{ t('prog.add_row') }}</button>
+        </section>
 
-    <button type="submit" class="btn btn-start">Сохранить</button>
-</form>
+        <button type="submit" class="btn btn-start">{{ t('prog.save') }}</button>
+    </form>
 
-<!-- Отдельная форма смены режима дней недели. Вне programmerForm: вложенные формы недопустимы -->
+    <!-- HUMIDITY PROGRAMMER (below temperature save button) -->
+    <form action="/api/programmer/humidity/update" method="post" id="humidityForm" class="stack" onsubmit="return validateHumidityForm(event)"
+          data-msg-err-humi-min-max="{{ t('prog.err_humi_min_max') }}">
+        <section class="card" id="block_humidity">
+            <div class="mode-head">
+                <label class="mode">
+                    <input type="checkbox" id="humidity_programmer" name="humidity_programmer" value="1" {% if humidity_programmer %}checked{% endif %} onchange="toggleHumidityBlock()">
+                    {{ t('prog.humi_block') }}
+                </label>
+            </div>
+
+            <div class="stack">
+                <div class="sensor-bar">
+                    <div class="field sensor-main">
+                        <label class="label" for="humi_sensor_select">{{ t('prog.humi_sensor') }}</label>
+                        <select id="humi_sensor_select" class="inp" onchange="selectSensor('humiSensorForm', 'humi_sensor_target', this, 'humi_sensor_room', 'humi_sensor_branch')">
+                            {% for s in indoor_sensors %}
+                            <option value="{{ s.id }}" data-room="{{ s.room }}" data-branch="{{ s.branch }}" {% if s.id == humi_sensor_id %}selected{% endif %}>{{ s.name }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <span class="sensor-txt sensor-room" id="humi_sensor_room">{{ humi_sensor_room }}</span>
+                    <span class="sensor-txt sensor-branch">{{ t('prog.branch') }} <span id="humi_sensor_branch">{{ humi_sensor_branch }}</span></span>
+                </div>
+
+                <div class="fields" id="humidity_bounds_fields">
+                    <div class="field">
+                        <span class="label">{{ t('prog.humi_min_pct') }}</span>
+                        <input type="number" id="humidity_min" name="humidity_min" class="inp"
+                               value="{{ '%.1f'|format(humidity_min) if humidity_min is defined and humidity_min is not none else '40.0' }}"
+                               step="0.5" min="10.0" max="95.0">
+                    </div>
+                    <div class="field">
+                        <span class="label">{{ t('prog.humi_max_pct') }}</span>
+                        <input type="number" id="humidity_max" name="humidity_max" class="inp"
+                               value="{{ '%.1f'|format(humidity_max) if humidity_max is defined and humidity_max is not none else '65.0' }}"
+                               step="0.5" min="15.0" max="99.0">
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <button type="submit" class="btn btn-start">{{ t('prog.save') }}</button>
+    </form>
+</div>
+
+<!-- Separate hidden forms for immediate mode and sensor updates -->
 <form id="weekModeForm" action="/api/programmer/week/mode" method="post" hidden>
     <input type="hidden" name="week_mode" id="week_mode_target">
+</form>
+<form id="tempSensorForm" action="/api/programmer/sensor/temperature" method="post" hidden>
+    <input type="hidden" name="sensor_id" id="temp_sensor_target">
+</form>
+<form id="humiSensorForm" action="/api/programmer/sensor/humidity" method="post" hidden>
+    <input type="hidden" name="sensor_id" id="humi_sensor_target">
 </form>
 
 {% endblock %}
 
 {% block scripts %}
 <script>
-    // Отслеживание несохранённых правок в записях и флагах.
-    // Select режима исключён: его изменение не является правкой записей.
+    const programmerForm = document.getElementById('programmerForm');
+    const humidityForm = document.getElementById('humidityForm');
+    const MSG_CONFIRM_SWITCH = programmerForm.dataset.msgConfirmSwitch || '';
+    const MSG_ERR_TEMP_TIME = programmerForm.dataset.msgErrTempTime || '';
+    const MSG_ERR_CONST_MIN_MAX = programmerForm.dataset.msgErrConstMinMax || '';
+    const MSG_ERR_HUMI_MIN_MAX = humidityForm.dataset.msgErrHumiMinMax || '';
+    const WEEK_DAYS_ORDER = ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'];
+
     let programmerDirty = false;
-    document.getElementById('programmerForm').addEventListener('input', (e) => {
+    programmerForm.addEventListener('input', (e) => {
         if (e.target.id !== 'week_mode') {
             programmerDirty = true;
         }
     });
 
+    function selectSensor(formId, targetId, selectEl, roomId, branchId) {
+        const opt = selectEl.selectedOptions && selectEl.selectedOptions[0];
+        if (opt) {
+            const roomInp = document.getElementById(roomId);
+            const branchInp = document.getElementById(branchId);
+            if (roomInp) roomInp.textContent = opt.dataset.room || '—';
+            if (branchInp) branchInp.textContent = opt.dataset.branch || '—';
+        }
+        document.getElementById(targetId).value = selectEl.value;
+        document.getElementById(formId).submit();
+    }
+
     function switchWeekMode(select) {
-        if (programmerDirty && !confirm('Есть несохранённые изменения. Переключить режим без сохранения?')) {
+        if (programmerDirty && !confirm(MSG_CONFIRM_SWITCH)) {
             select.value = select.dataset.current;
             return;
         }
         document.getElementById('week_mode_target').value = select.value;
         document.getElementById('weekModeForm').submit();
+    }
+
+    function parseTimeMinutes(str) {
+        const parts = String(str || '').trim().split(':');
+        if (parts.length < 2) return null;
+        const h = parseInt(parts[0], 10);
+        const m = parseInt(parts[1], 10);
+        if (isNaN(h) || isNaN(m) || h < 0 || h > 23 || m < 0 || m > 59) return null;
+        return h * 60 + m;
+    }
+
+    function dayBounds(token) {
+        const v = String(token || '').trim();
+        if (v.includes('_')) {
+            const [s, e] = v.split('_', 2);
+            const si = WEEK_DAYS_ORDER.indexOf(s);
+            const ei = WEEK_DAYS_ORDER.indexOf(e);
+            if (si !== -1 && ei !== -1) return [si, ei];
+        }
+        const idx = WEEK_DAYS_ORDER.indexOf(v);
+        return idx !== -1 ? [idx, idx] : [0, 6];
+    }
+
+    function formatDurationHHMM(minutes) {
+        const h = Math.floor(minutes / 60);
+        const m = minutes % 60;
+        return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0');
+    }
+
+    function recomputeDurations() {
+        const table = document.getElementById('weekTable');
+        if (!table) return;
+        const weekMode = programmerForm.dataset.weekMode || 'week';
+        const allowedDays = (programmerForm.dataset.allowedDays || 'Mo_Su').split(',');
+        const trs = Array.from(table.querySelectorAll('tbody tr'));
+        if (trs.length === 0) return;
+
+        const items = trs.map((tr) => {
+            const idInp = tr.querySelector('input[name="week_ids"]');
+            const daySelect = tr.querySelector('select[name="week_days"]');
+            const dayHidden = tr.querySelector('input[name="week_days"]');
+            const timeInp = tr.querySelector('input[name="week_times"]');
+            const durEl = tr.querySelector('.wk-dur');
+            const dayVal = daySelect ? daySelect.value : (dayHidden ? dayHidden.value : 'Mo_Su');
+            const timeStr = timeInp ? timeInp.value : '';
+            return {
+                id: parseInt(idInp ? idInp.value : '0', 10) || 0,
+                day: dayVal,
+                timeStr: timeStr,
+                minutes: parseTimeMinutes(timeStr),
+                durEl: durEl,
+            };
+        });
+
+        const sorted = items.slice().sort((a, b) => {
+            const ai = allowedDays.indexOf(a.day);
+            const bi = allowedDays.indexOf(b.day);
+            const da = ai === -1 ? allowedDays.length : ai;
+            const db = bi === -1 ? allowedDays.length : bi;
+            if (da !== db) return da - db;
+            if (a.timeStr !== b.timeStr) return a.timeStr.localeCompare(b.timeStr);
+            return a.id - b.id;
+        });
+
+        const n = sorted.length;
+        for (let i = 0; i < n; i++) {
+            const curr = sorted[i];
+            if (!curr.durEl) continue;
+            if (curr.minutes === null) {
+                curr.durEl.textContent = '—';
+                continue;
+            }
+            if (n === 1) {
+                curr.durEl.textContent = formatDurationHHMM(weekMode === 'day' ? 7 * 1440 : 1440);
+                continue;
+            }
+            const next = sorted[(i + 1) % n];
+            if (next.minutes === null) {
+                curr.durEl.textContent = '—';
+                continue;
+            }
+
+            let diff;
+            if (weekMode === 'day') {
+                const [dCurr] = dayBounds(curr.day);
+                const [dNext] = dayBounds(next.day);
+                diff = ((dNext * 1440 + next.minutes) - (dCurr * 1440 + curr.minutes)) % (7 * 1440);
+                if (diff <= 0) diff += 7 * 1440;
+            } else if (weekMode === 'week' || curr.day === next.day) {
+                diff = (next.minutes - curr.minutes) % 1440;
+                if (diff <= 0) diff += 1440;
+            } else {
+                const [, lastCurr] = dayBounds(curr.day);
+                const [firstNext] = dayBounds(next.day);
+                const dayDelta = (firstNext - lastCurr + 7) % 7;
+                diff = dayDelta * 1440 + (next.minutes - curr.minutes);
+                if (diff <= 0) diff += 7 * 1440;
+            }
+            curr.durEl.textContent = formatDurationHHMM(diff);
+        }
     }
 
     function toggleMode(changedSource) {
@@ -166,24 +359,20 @@
         const constInputs = blockConst.querySelectorAll('input:not([type="checkbox"])');
         const weekInputs = blockWeek.querySelectorAll('select, input:not([type="checkbox"]), button');
 
-        // Взаимоисключение базовых режимов (Постоянно и По неделе)
         if (changedSource === 'const' && chkConst.checked) {
             chkWeek.checked = false;
         } else if (changedSource === 'week' && chkWeek.checked) {
             chkConst.checked = false;
         }
 
-        // Блок Временно
         const tempOff = !chkTemp.checked;
         blockTemp.classList.toggle('disabled-block', tempOff);
         tempInputs.forEach(input => input.disabled = tempOff);
 
-        // Блок Постоянно: серый, если флаг не взведён ИЛИ активен временный режим
         const constOff = !chkConst.checked || chkTemp.checked;
         blockConst.classList.toggle('disabled-block', constOff);
         constInputs.forEach(input => input.disabled = constOff);
 
-        // Блок По неделе: серый, если флаг не взведён ИЛИ активен временный режим
         const weekOff = !chkWeek.checked || chkTemp.checked;
         blockWeek.classList.toggle('disabled-block', weekOff);
         weekInputs.forEach(input => {
@@ -191,16 +380,25 @@
         });
     }
 
+    function toggleHumidityBlock() {
+        const chkHumi = document.getElementById('humidity_programmer');
+        const boundsWrap = document.getElementById('humidity_bounds_fields');
+        if (!chkHumi || !boundsWrap) return;
+        const humiOff = !chkHumi.checked;
+        boundsWrap.classList.toggle('disabled-block', humiOff);
+        boundsWrap.querySelectorAll('input').forEach((inp) => {
+            inp.disabled = humiOff;
+        });
+    }
+
     function validateForm(event) {
         const chkConst = document.getElementById('flag_const');
         const chkTemp = document.getElementById('flag_temporarily');
 
-        // Для временного с постоянным время окончания обязательно.
-        // Для временного с недельным время может быть пустым или 00:00.
         if (chkTemp.checked && chkConst.checked) {
             const timeVal = document.getElementById('temporarily_time').value.trim();
             if (!timeVal || timeVal === '00:00' || timeVal === '0') {
-                alert('Ошибка: Для временного режима с постоянным укажите время окончания.');
+                alert(MSG_ERR_TEMP_TIME);
                 event.preventDefault();
                 return false;
             }
@@ -211,13 +409,12 @@
             const constMax = parseFloat(document.getElementById('const_max').value);
 
             if (isNaN(constMin) || isNaN(constMax) || constMin >= constMax) {
-                alert('Ошибка: Значение Мин. (Постоянно) должно быть заполнено и строго меньше Макс.');
+                alert(MSG_ERR_CONST_MIN_MAX);
                 event.preventDefault();
                 return false;
             }
         }
 
-        // Disabled-поля не отправляются: включаем всё, кроме заблокированного Mo_Su
         document.querySelectorAll('#programmerForm input, #programmerForm select, #programmerForm button')
             .forEach(input => {
                 if (input.getAttribute('data-locked') !== 'true') {
@@ -228,8 +425,29 @@
         return true;
     }
 
+    function validateHumidityForm(event) {
+        const minInp = document.getElementById('humidity_min');
+        const maxInp = document.getElementById('humidity_max');
+        const minWasDisabled = minInp.disabled;
+        const maxWasDisabled = maxInp.disabled;
+        minInp.disabled = false;
+        maxInp.disabled = false;
+
+        const humiMin = parseFloat(minInp.value);
+        const humiMax = parseFloat(maxInp.value);
+        if (isNaN(humiMin) || isNaN(humiMax) || humiMin >= humiMax) {
+            minInp.disabled = minWasDisabled;
+            maxInp.disabled = maxWasDisabled;
+            alert(MSG_ERR_HUMI_MIN_MAX);
+            event.preventDefault();
+            return false;
+        }
+        return true;
+    }
+
     document.addEventListener('DOMContentLoaded', function () {
         toggleMode('');
+        toggleHumidityBlock();
     });
 </script>
 {% endblock %}

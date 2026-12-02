@@ -1,0 +1,469 @@
+{# templates/web/sensors.html #}
+{% extends base_template %}
+
+{% block title %}{{ t('sensors.title') }}{% endblock %}
+
+{% block content %}
+
+<div class="page-head">
+    <h1>{{ t('sensors.title') }}</h1>
+</div>
+
+{% if is_first_setup %}
+<section class="card">
+    <div class="card-title">{{ t('sensors.first_setup_title') }}</div>
+    <p class="label">{{ t('sensors.first_setup_desc') }}</p>
+</section>
+{% endif %}
+
+{% if error_message %}
+<section class="errors">
+    <div class="error-item">{{ error_message }}</div>
+</section>
+{% endif %}
+
+<form class="stack" action="/api/sensors/save" method="post" id="sensorsForm">
+
+    <!-- OUTDOOR SENSOR (ID=1, FIXED ROLE/NAME) -->
+    <section class="card stack">
+        <div class="card-head">
+            <div class="card-title">#1 · {{ street_sensor.name }}</div>
+            <span class="label">{{ t('sensors.role_badge', role=street_sensor.role) }}</span>
+        </div>
+
+        <div class="fields">
+            <div class="field">
+                <label class="label" for="street_is_real">{{ t('sensors.source') }}</label>
+                <select id="street_is_real" name="street_is_real" class="inp js-source-toggle" data-mac-target="street_mac">
+                    <option value="0" {% if not street_sensor.is_real %}selected{% endif %}>{{ t('sensors.source_virtual_weather') }}</option>
+                    <option value="1" {% if street_sensor.is_real %}selected{% endif %}>{{ t('sensors.source_physical_ble') }}</option>
+                </select>
+            </div>
+            <div class="field">
+                <label class="label" for="street_mac">{{ t('sensors.mac') }}</label>
+                <input type="text" id="street_mac" name="street_mac" class="inp" value="{{ street_sensor.mac }}" placeholder="AA:BB:CC:DD:EE:FF" {% if not street_sensor.is_real %}disabled{% else %}required{% endif %}>
+            </div>
+        </div>
+    </section>
+
+    <!-- INDOOR SENSORS (ID >= 2) -->
+    <div class="stack" id="indoorList">
+        {% for s in indoor_sensors %}
+        {% set idx = loop.index0 %}
+        <section class="card stack sensor-card{% if not s.enabled %} disabled-block{% endif %}" data-saved="{{ '0' if s.is_new else '1' }}" data-sensor-id="{{ s.id }}">
+            <input type="hidden" name="row_index" value="{{ idx }}">
+            <input type="hidden" name="s_{{ idx }}_id" value="{{ s.id }}">
+
+            <div class="card-head">
+                <div class="card-title">
+                    #{{ s.id }}
+                    {%- if s.is_main_temp and s.is_main_humi %} · {{ t('sensors.main_badge') }}
+                    {%- elif s.is_main_temp %} · {{ t('sensors.main_temp_badge') }}
+                    {%- elif s.is_main_humi %} · {{ t('sensors.main_humi_badge') }}
+                    {%- endif -%}
+                </div>
+                <button type="button" class="btn-del js-remove-card" title="{{ t('sensors.remove_disable') }}" aria-label="{{ t('sensors.remove_disable') }}"{% if s.id == 2 and not s.can_disable %} hidden{% endif %}>×</button>
+            </div>
+
+            <div class="fields">
+                <div class="field">
+                    <label class="label" for="s_{{ idx }}_name">{{ t('sensors.name') }}</label>
+                    <input type="text" id="s_{{ idx }}_name" name="s_{{ idx }}_name" class="inp" value="{{ s.name }}" placeholder="{{ t('sensors.name_placeholder') }}" required>
+                </div>
+                <div class="field">
+                    <label class="label" for="s_{{ idx }}_room">{{ t('sensors.room') }}</label>
+                    <input type="text" id="s_{{ idx }}_room" name="s_{{ idx }}_room" class="inp" value="{{ s.room }}" placeholder="{{ t('sensors.room') }}">
+                </div>
+                <div class="field">
+                    <label class="label" for="s_{{ idx }}_is_real">{{ t('sensors.source') }}</label>
+                    <select id="s_{{ idx }}_is_real" name="s_{{ idx }}_is_real" class="inp js-source-toggle" data-mac-target="s_{{ idx }}_mac">
+                        <option value="1" {% if s.is_real %}selected{% endif %}>{{ t('sensors.source_physical_short') }}</option>
+                        <option value="0" {% if not s.is_real %}selected{% endif %}>{{ t('sensors.source_virtual_short') }}</option>
+                    </select>
+                </div>
+                <div class="field">
+                    <label class="label" for="s_{{ idx }}_mac">{{ t('sensors.mac') }}</label>
+                    <input type="text" id="s_{{ idx }}_mac" name="s_{{ idx }}_mac" class="inp" value="{{ s.mac }}" placeholder="AA:BB:CC:DD:EE:FF" {% if not s.is_real %}disabled{% else %}required{% endif %}>
+                </div>
+                <div class="field">
+                    <label class="label" for="s_{{ idx }}_role">{{ t('sensors.role') }}</label>
+                    <select id="s_{{ idx }}_role" name="s_{{ idx }}_role" class="inp">
+                        {% for role_opt in roles %}
+                        <option value="{{ role_opt }}" {% if s.role == role_opt %}selected{% endif %}>{{ t('role.' ~ role_opt) }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="field">
+                    <label class="label" for="s_{{ idx }}_height">{{ t('sensors.height') }}</label>
+                    <input type="number" step="0.1" id="s_{{ idx }}_height" name="s_{{ idx }}_height" class="inp" value="{{ s.height }}" required>
+                </div>
+                <div class="field">
+                    <label class="label" for="s_{{ idx }}_branch">{{ t('sensors.branch') }}</label>
+                    <input type="number" min="0" id="s_{{ idx }}_branch" name="s_{{ idx }}_branch" class="inp" value="{{ s.branch }}" required>
+                </div>
+                <div class="field">
+                    <label class="label" for="s_{{ idx }}_sort_order">{{ t('sensors.sort_order') }}</label>
+                    <input type="number" min="0" id="s_{{ idx }}_sort_order" name="s_{{ idx }}_sort_order" class="inp" value="{{ s.sort_order }}" required>
+                </div>
+            </div>
+
+            {% if s.id == 2 %}
+            <input type="hidden" id="s2_required_hidden" name="s_{{ idx }}_enabled" value="1" {% if s.can_disable %}disabled{% endif %}>
+            <div class="label" id="s2_required_note" {% if s.can_disable %}hidden{% endif %}>{{ t('sensors.active_required') }}</div>
+            <label class="check-field" id="s2_enabled_wrap" for="s_{{ idx }}_enabled" {% if not s.can_disable %}hidden{% endif %}>
+                <input type="checkbox" id="s_{{ idx }}_enabled" name="s_{{ idx }}_enabled" value="1" class="js-enabled-toggle" {% if s.enabled %}checked{% endif %} {% if not s.can_disable %}disabled{% endif %}>
+                <span>{{ t('sensors.active_archive') }}</span>
+            </label>
+            {% else %}
+            <label class="check-field" for="s_{{ idx }}_enabled">
+                <input type="checkbox" id="s_{{ idx }}_enabled" name="s_{{ idx }}_enabled" value="1" class="js-enabled-toggle" {% if s.enabled %}checked{% endif %}>
+                <span>{{ t('sensors.active_archive') }}</span>
+            </label>
+            {% endif %}
+        </section>
+        {% endfor %}
+    </div>
+
+    <button type="button" class="btn-add" id="addSensorBtn">{{ t('sensors.add_btn') }}</button>
+    <button type="submit" class="btn btn-start">{{ t('sensors.save_btn') }}</button>
+</form>
+
+<!-- RESTORATION LINKS (sensor_links) -->
+{% if not is_first_setup and saved_sensors|length >= 2 %}
+<section class="page-head">
+    <h1>{{ t('sensors.links_title') }}</h1>
+</section>
+
+{% if links_error_message %}
+<section class="errors">
+    <div class="error-item">{{ links_error_message }}</div>
+</section>
+{% endif %}
+
+<form class="stack" action="/api/sensors/links/save" method="post" id="sensorLinksForm">
+    <section class="card">
+        <p class="label">{{ t('sensors.links_desc') }}</p>
+    </section>
+
+    <div class="stack" id="linksList">
+        {% for lk in sensor_links %}
+        {% set lidx = loop.index0 %}
+        <section class="card stack link-card">
+            <input type="hidden" name="link_row_index" value="{{ lidx }}">
+            <input type="hidden" name="l_{{ lidx }}_id" value="{{ lk.id }}">
+
+            <div class="card-head">
+                <div class="card-title">{{ t('sensors.link_card', id=lk.id) }}</div>
+                <button type="button" class="btn-del js-remove-link" title="{{ t('sensors.link_remove') }}" aria-label="{{ t('sensors.link_remove') }}">×</button>
+            </div>
+
+            <div class="fields">
+                <div class="field">
+                    <label class="label" for="l_{{ lidx }}_target_sensor_id">{{ t('sensors.link_target') }}</label>
+                    <select id="l_{{ lidx }}_target_sensor_id" name="l_{{ lidx }}_target_sensor_id" class="inp">
+                        {% for srv in saved_sensors %}
+                        <option value="{{ srv.id }}" {% if srv.id == lk.target_sensor_id %}selected{% endif %}>#{{ srv.id }} · {{ srv.name }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="field">
+                    <label class="label" for="l_{{ lidx }}_source_sensor_id">{{ t('sensors.link_source') }}</label>
+                    <select id="l_{{ lidx }}_source_sensor_id" name="l_{{ lidx }}_source_sensor_id" class="inp">
+                        {% for srv in saved_sensors %}
+                        <option value="{{ srv.id }}" {% if srv.id == lk.source_sensor_id %}selected{% endif %}>#{{ srv.id }} · {{ srv.name }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="field">
+                    <label class="label" for="l_{{ lidx }}_link_type">{{ t('sensors.link_type') }}</label>
+                    <select id="l_{{ lidx }}_link_type" name="l_{{ lidx }}_link_type" class="inp">
+                        {% for ltype in link_types %}
+                        <option value="{{ ltype }}" {% if lk.link_type == ltype %}selected{% endif %}>{{ t('sensors.link_type_' ~ ltype) }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="field">
+                    <label class="label" for="l_{{ lidx }}_priority">{{ t('sensors.link_priority') }}</label>
+                    <input type="number" min="1" id="l_{{ lidx }}_priority" name="l_{{ lidx }}_priority" class="inp" value="{{ lk.priority }}" required>
+                </div>
+                <div class="field">
+                    <label class="label" for="l_{{ lidx }}_temp_offset">{{ t('sensors.link_temp_offset') }}</label>
+                    <input type="number" step="0.1" id="l_{{ lidx }}_temp_offset" name="l_{{ lidx }}_temp_offset" class="inp" value="{{ lk.temp_offset }}" required>
+                </div>
+                <div class="field">
+                    <label class="label" for="l_{{ lidx }}_temp_gradient_per_m">{{ t('sensors.link_temp_gradient') }}</label>
+                    <input type="number" step="0.1" id="l_{{ lidx }}_temp_gradient_per_m" name="l_{{ lidx }}_temp_gradient_per_m" class="inp" value="{{ lk.temp_gradient_per_m }}" required>
+                </div>
+                <div class="field wide">
+                    <label class="label" for="l_{{ lidx }}_ah_ratio">{{ t('sensors.link_ah_ratio') }}</label>
+                    <input type="number" step="0.01" min="0.01" id="l_{{ lidx }}_ah_ratio" name="l_{{ lidx }}_ah_ratio" class="inp" value="{{ lk.ah_ratio }}" required>
+                </div>
+            </div>
+        </section>
+        {% endfor %}
+    </div>
+
+    {% if not sensor_links %}
+    <section class="card" id="linksEmptyNote">
+        <div class="label">{{ t('sensors.links_empty') }}</div>
+    </section>
+    {% endif %}
+
+    <button type="button" class="btn-add" id="addLinkBtn">{{ t('sensors.link_add_btn') }}</button>
+    <button type="submit" class="btn btn-start">{{ t('sensors.link_save_btn') }}</button>
+</form>
+
+<template id="linkCardTpl">
+    <section class="card stack link-card">
+        <input type="hidden" name="link_row_index" value="__LIDX__">
+        <input type="hidden" name="l___LIDX___id" value="">
+
+        <div class="card-head">
+            <div class="card-title">{{ t('sensors.link_new_card') }}</div>
+            <button type="button" class="btn-del js-remove-link" title="{{ t('sensors.link_remove') }}" aria-label="{{ t('sensors.link_remove') }}">×</button>
+        </div>
+
+        <div class="fields">
+            <div class="field">
+                <label class="label" for="l___LIDX___target_sensor_id">{{ t('sensors.link_target') }}</label>
+                <select id="l___LIDX___target_sensor_id" name="l___LIDX___target_sensor_id" class="inp">
+                    {% for srv in saved_sensors %}
+                    <option value="{{ srv.id }}" {% if loop.index == 2 %}selected{% endif %}>#{{ srv.id }} · {{ srv.name }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="field">
+                <label class="label" for="l___LIDX___source_sensor_id">{{ t('sensors.link_source') }}</label>
+                <select id="l___LIDX___source_sensor_id" name="l___LIDX___source_sensor_id" class="inp">
+                    {% for srv in saved_sensors %}
+                    <option value="{{ srv.id }}">#{{ srv.id }} · {{ srv.name }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="field">
+                <label class="label" for="l___LIDX___link_type">{{ t('sensors.link_type') }}</label>
+                <select id="l___LIDX___link_type" name="l___LIDX___link_type" class="inp">
+                    {% for ltype in link_types %}
+                    <option value="{{ ltype }}">{{ t('sensors.link_type_' ~ ltype) }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="field">
+                <label class="label" for="l___LIDX___priority">{{ t('sensors.link_priority') }}</label>
+                <input type="number" min="1" id="l___LIDX___priority" name="l___LIDX___priority" class="inp" value="1" required>
+            </div>
+            <div class="field">
+                <label class="label" for="l___LIDX___temp_offset">{{ t('sensors.link_temp_offset') }}</label>
+                <input type="number" step="0.1" id="l___LIDX___temp_offset" name="l___LIDX___temp_offset" class="inp" value="0.0" required>
+            </div>
+            <div class="field">
+                <label class="label" for="l___LIDX___temp_gradient_per_m">{{ t('sensors.link_temp_gradient') }}</label>
+                <input type="number" step="0.1" id="l___LIDX___temp_gradient_per_m" name="l___LIDX___temp_gradient_per_m" class="inp" value="0.0" required>
+            </div>
+            <div class="field wide">
+                <label class="label" for="l___LIDX___ah_ratio">{{ t('sensors.link_ah_ratio') }}</label>
+                <input type="number" step="0.01" min="0.01" id="l___LIDX___ah_ratio" name="l___LIDX___ah_ratio" class="inp" value="1.0" required>
+            </div>
+        </div>
+    </section>
+</template>
+{% endif %}
+
+<template id="sensorCardTpl">
+    <section class="card stack sensor-card" data-saved="0" data-sensor-id="__SID__">
+        <input type="hidden" name="row_index" value="__IDX__">
+        <input type="hidden" name="s___IDX___id" value="__SID__">
+
+        <div class="card-head">
+            <div class="card-title">#__SID__ · {{ t('sensors.new_sensor_card') }}</div>
+            <button type="button" class="btn-del js-remove-card" title="{{ t('sensors.remove_disable') }}" aria-label="{{ t('sensors.remove_disable') }}">×</button>
+        </div>
+
+        <div class="fields">
+            <div class="field">
+                <label class="label" for="s___IDX___name">{{ t('sensors.name') }}</label>
+                <input type="text" id="s___IDX___name" name="s___IDX___name" class="inp" placeholder="{{ t('sensors.name') }}" required>
+            </div>
+            <div class="field">
+                <label class="label" for="s___IDX___room">{{ t('sensors.room') }}</label>
+                <input type="text" id="s___IDX___room" name="s___IDX___room" class="inp" placeholder="{{ t('sensors.room') }}">
+            </div>
+            <div class="field">
+                <label class="label" for="s___IDX___is_real">{{ t('sensors.source') }}</label>
+                <select id="s___IDX___is_real" name="s___IDX___is_real" class="inp js-source-toggle" data-mac-target="s___IDX___mac">
+                    <option value="1" selected>{{ t('sensors.source_physical_short') }}</option>
+                    <option value="0">{{ t('sensors.source_virtual_short') }}</option>
+                </select>
+            </div>
+            <div class="field">
+                <label class="label" for="s___IDX___mac">{{ t('sensors.mac') }}</label>
+                <input type="text" id="s___IDX___mac" name="s___IDX___mac" class="inp" placeholder="AA:BB:CC:DD:EE:FF" required>
+            </div>
+            <div class="field">
+                <label class="label" for="s___IDX___role">{{ t('sensors.role') }}</label>
+                <select id="s___IDX___role" name="s___IDX___role" class="inp">
+                    {% for role_opt in roles %}
+                    <option value="{{ role_opt }}">{{ t('role.' ~ role_opt) }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="field">
+                <label class="label" for="s___IDX___height">{{ t('sensors.height') }}</label>
+                <input type="number" step="0.1" id="s___IDX___height" name="s___IDX___height" class="inp" value="0.0" required>
+            </div>
+            <div class="field">
+                <label class="label" for="s___IDX___branch">{{ t('sensors.branch') }}</label>
+                <input type="number" min="0" id="s___IDX___branch" name="s___IDX___branch" class="inp" value="0" required>
+            </div>
+            <div class="field">
+                <label class="label" for="s___IDX___sort_order">{{ t('sensors.sort_order') }}</label>
+                <input type="number" min="0" id="s___IDX___sort_order" name="s___IDX___sort_order" class="inp" value="__SID__" required>
+            </div>
+        </div>
+
+        <label class="check-field" for="s___IDX___enabled">
+            <input type="checkbox" id="s___IDX___enabled" name="s___IDX___enabled" value="1" class="js-enabled-toggle" checked>
+            <span>{{ t('sensors.active') }}</span>
+        </label>
+    </section>
+</template>
+
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+    var list = document.getElementById('indoorList');
+    var tpl = document.getElementById('sensorCardTpl');
+    var addBtn = document.getElementById('addSensorBtn');
+    var nextIdx = Number("{{ indoor_sensors|length|default(0) }}") || 0;
+    var nextSid = Number("{{ next_sensor_id|default(1) }}") || 1;
+
+    function syncMacInput(selectEl) {
+        var macEl = document.getElementById(selectEl.dataset.macTarget);
+        if (!macEl) return;
+        var isReal = selectEl.value === '1';
+        macEl.disabled = !isReal;
+        macEl.required = isReal;
+        if (!isReal) macEl.value = '';
+    }
+
+    function syncMainSensorDisableState() {
+        if (!list) return;
+        var cards = list.querySelectorAll('.sensor-card');
+        var physicalCount = 0;
+        cards.forEach(function (card) {
+            var src = card.querySelector('.js-source-toggle');
+            if (src && src.value === '1') {
+                physicalCount += 1;
+            }
+        });
+
+        var card2 = list.querySelector('.sensor-card[data-sensor-id="2"]');
+        if (!card2) return;
+        var delBtn = card2.querySelector('.js-remove-card');
+        var reqHidden = document.getElementById('s2_required_hidden');
+        var reqNote = document.getElementById('s2_required_note');
+        var chkWrap = document.getElementById('s2_enabled_wrap');
+        var chk = chkWrap ? chkWrap.querySelector('.js-enabled-toggle') : null;
+        var allowToggle = physicalCount >= 2 || (chk && !chk.checked);
+
+        if (delBtn) delBtn.hidden = !allowToggle;
+        if (reqHidden) reqHidden.disabled = allowToggle;
+        if (reqNote) reqNote.hidden = allowToggle;
+        if (chkWrap) chkWrap.hidden = !allowToggle;
+        if (chk) {
+            chk.disabled = !allowToggle;
+            if (!allowToggle) {
+                chk.checked = true;
+                card2.classList.remove('disabled-block');
+            }
+        }
+    }
+
+    function bindCard(root) {
+        if (!root) return;
+        root.querySelectorAll('.js-source-toggle').forEach(function (sel) {
+            syncMacInput(sel);
+            sel.addEventListener('change', function () {
+                syncMacInput(sel);
+                syncMainSensorDisableState();
+            });
+        });
+        root.querySelectorAll('.js-enabled-toggle').forEach(function (chk) {
+            chk.addEventListener('change', function () {
+                var card = chk.closest('.sensor-card');
+                if (card) card.classList.toggle('disabled-block', !chk.checked);
+            });
+        });
+        root.querySelectorAll('.js-remove-card').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                var card = btn.closest('.sensor-card');
+                if (!card) return;
+                if (card.dataset.saved === '1') {
+                    var chk = card.querySelector('.js-enabled-toggle');
+                    if (chk && !chk.disabled) {
+                        chk.checked = false;
+                        card.classList.add('disabled-block');
+                    }
+                } else {
+                    card.remove();
+                    syncMainSensorDisableState();
+                }
+            });
+        });
+    }
+
+    bindCard(document);
+    syncMainSensorDisableState();
+
+    if (addBtn && tpl && list) {
+        addBtn.addEventListener('click', function () {
+            var html = tpl.innerHTML
+                .replace(/__IDX__/g, String(nextIdx++))
+                .replace(/__SID__/g, String(nextSid++));
+            var wrap = document.createElement('div');
+            wrap.innerHTML = html.trim();
+            var card = wrap.firstElementChild;
+            if (card) {
+                list.appendChild(card);
+                bindCard(card);
+                syncMainSensorDisableState();
+            }
+        });
+    }
+
+    var linksList = document.getElementById('linksList');
+    var linkTpl = document.getElementById('linkCardTpl');
+    var addLinkBtn = document.getElementById('addLinkBtn');
+    var nextLinkIdx = Number("{{ sensor_links|length|default(0) }}") || 0;
+
+    function bindLinkCard(root) {
+        if (!root) return;
+        root.querySelectorAll('.js-remove-link').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                var card = btn.closest('.link-card');
+                if (card) card.remove();
+            });
+        });
+    }
+
+    bindLinkCard(document);
+
+    if (addLinkBtn && linkTpl && linksList) {
+        addLinkBtn.addEventListener('click', function () {
+            var emptyNote = document.getElementById('linksEmptyNote');
+            if (emptyNote) emptyNote.hidden = true;
+            var html = linkTpl.innerHTML.replace(/__LIDX__/g, String(nextLinkIdx++));
+            var wrap = document.createElement('div');
+            wrap.innerHTML = html.trim();
+            var card = wrap.firstElementChild;
+            if (card) {
+                linksList.appendChild(card);
+                bindLinkCard(card);
+            }
+        });
+    }
+})();
+</script>
+{% endblock %}
