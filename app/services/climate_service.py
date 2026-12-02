@@ -596,7 +596,9 @@ def refresh_period_stats(
     done = 0
     try:
         with _connection(conn) as c:
-            links = crud.get_sync("sensor_links", order_col="id", conn=c)
+            links = crud.get_sync(
+                "sensor_links", start=1, order_col="id", order_asc=True, conn=c
+            )
             if not links:
                 return 0
 
@@ -852,7 +854,7 @@ def build_sensor_record(
         sensor_by_id: Dict[int, Dict[str, Any]] = {int(s["id"]): s for s in sensors}
 
         link_rows = crud.get_sync(
-            "sensor_links", order_col="priority", order_asc=True, conn=c
+            "sensor_links", start=1, order_col="id", order_asc=True, conn=c
         )
         link_rows.sort(key=lambda r: (int(r.get("priority", 1) or 1), int(r["id"])))
         links_by_target: Dict[int, List[Dict[str, Any]]] = {}
@@ -946,15 +948,18 @@ def build_sensor_record(
 
 def _select_climate_sensors(
     sensors: List[Dict[str, Any]],
+    heating_row: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Optional[int], Optional[int], Optional[int]]:
     """
-    Pick (street_id, temp_id, humi_id) from active name_sensor rows based on roles.
+    Pick (street_id, temp_id, humi_id) from active name_sensor rows,
+    prioritizing heating_table.name_id_temp / name_id_humi with role fallback.
     """
     active = sorted(
         (s for s in sensors if bool(s.get("enabled", 1))),
         key=lambda r: (int(r.get("sort_order", 0) or 0), int(r["id"])),
     )
-    indoor = [s for s in active if int(s["id"]) >= 2]
+    indoor = [s for s in active if int(s["id"]) >= 2 and s.get("role") != "street"]
+    indoor_by_id = {int(s["id"]): s for s in indoor}
 
     street_id: Optional[int] = None
     for s in active:
@@ -962,17 +967,34 @@ def _select_climate_sensors(
             street_id = int(s["id"])
             break
 
-    temp_sensor = (
-        next((s for s in indoor if s.get("role") == "temperature"), None)
-        or next((s for s in indoor if s.get("role") == "temperature_humidity"), None)
-        or next((s for s in indoor if int(s["id"]) == 2), None)
-        or (indoor[0] if indoor else None)
-    )
-    humi_sensor = (
-        next((s for s in indoor if s.get("role") == "humidity"), None)
-        or next((s for s in indoor if s.get("role") == "temperature_humidity"), None)
-        or temp_sensor
-    )
+    temp_sensor: Optional[Dict[str, Any]] = None
+    if heating_row and heating_row.get("name_id_temp") is not None:
+        try:
+            temp_sensor = indoor_by_id.get(int(heating_row["name_id_temp"]))
+        except (TypeError, ValueError):
+            temp_sensor = None
+
+    if temp_sensor is None:
+        temp_sensor = (
+            next((s for s in indoor if s.get("role") == "temperature"), None)
+            or next((s for s in indoor if s.get("role") == "temperature_humidity"), None)
+            or next((s for s in indoor if int(s["id"]) == 2), None)
+            or (indoor[0] if indoor else None)
+        )
+
+    humi_sensor: Optional[Dict[str, Any]] = None
+    if heating_row and heating_row.get("name_id_humi") is not None:
+        try:
+            humi_sensor = indoor_by_id.get(int(heating_row["name_id_humi"]))
+        except (TypeError, ValueError):
+            humi_sensor = None
+
+    if humi_sensor is None:
+        humi_sensor = (
+            next((s for s in indoor if s.get("role") == "humidity"), None)
+            or next((s for s in indoor if s.get("role") == "temperature_humidity"), None)
+            or temp_sensor
+        )
 
     return (
         street_id,
@@ -1004,6 +1026,7 @@ def calculate_climate_metrics(
     row_id: Optional[int] = None,
     conn: Optional[sqlite3.Connection] = None,
     cache: bool = True,
+    heating_row: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     Calculate derived microclimate, ventilation, and heating simulation metrics
@@ -1011,14 +1034,20 @@ def calculate_climate_metrics(
     """
     global _cycle_climate_cache
 
-    if sensors is None:
+    if sensors is None or heating_row is None:
         with _connection(conn) as c:
-            sensors = crud.get_sync(
-                "name_sensor", where={"enabled": 1}, order_col="sort_order", conn=c
-            )
+            if sensors is None:
+                sensors = crud.get_sync(
+                    "name_sensor", where={"enabled": 1}, order_col="sort_order", conn=c
+                )
+            if heating_row is None:
+                h_rows = crud.get_sync("heating_table", pk=1, conn=c)
+                heating_row = h_rows[0] if h_rows else {}
 
     abs_tolerance, target_rh = _settings_signature(sys_settings)
-    street_id, temp_id, humi_id = _select_climate_sensors(sensors)
+    street_id, temp_id, humi_id = _select_climate_sensors(
+        sensors, heating_row=heating_row
+    )
 
     s_temp = _sensor_num(sensor_data, "temp", street_id)
     s_humi = _sensor_num(sensor_data, "humi", street_id)
@@ -1112,7 +1141,7 @@ def calculate_climate_metrics(
         sid = int(s["id"])
         role = s.get("role")
         is_street = sid == street_id or role == "street"
-        if not is_street and role not in climate_roles:
+        if not is_street and role not in climate_roles and sid not in (temp_id, humi_id):
             continue
 
         t_s = _sensor_num(sensor_data, "temp", sid)
@@ -1197,10 +1226,11 @@ def get_cycle_climate_metrics(
     sys_settings: Optional[Any] = None,
     sensors: Optional[List[Dict[str, Any]]] = None,
     conn: Optional[sqlite3.Connection] = None,
+    heating_row: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
     """
     Return cached climate calculations for the current polling cycle, or compute
-    them on demand from the latest table_sensor_data row and settings_table.
+    them on demand from the latest table_sensor_data row, heating_table, and settings_table.
     """
     with _connection(conn) as c:
         if sensor_data is None:
@@ -1221,15 +1251,28 @@ def get_cycle_climate_metrics(
                     setattr(cfg, k, v)
                 sys_settings = cfg
 
+        if sensors is None:
+            sensors = crud.get_sync(
+                "name_sensor", where={"enabled": 1}, order_col="sort_order", conn=c
+            )
+        if heating_row is None:
+            h_rows = crud.get_sync("heating_table", pk=1, conn=c)
+            heating_row = h_rows[0] if h_rows else {}
+
         row_id = sensor_data.get("id")
         ts = sensor_data.get("timestamp")
         sig = _settings_signature(sys_settings)
+        _, active_temp_id, active_humi_id = _select_climate_sensors(
+            sensors, heating_row=heating_row
+        )
 
         if (
             _cycle_climate_cache is not None
             and _cycle_climate_cache.get("row_id") == row_id
             and _cycle_climate_cache.get("timestamp") == ts
             and _cycle_climate_cache.get("_settings_sig") == sig
+            and _cycle_climate_cache.get("temp_sensor_id") == active_temp_id
+            and _cycle_climate_cache.get("humi_sensor_id") == active_humi_id
         ):
             return dict(_cycle_climate_cache)
 
@@ -1239,6 +1282,7 @@ def get_cycle_climate_metrics(
             sensors=sensors,
             row_id=row_id,
             conn=c,
+            heating_row=heating_row,
         )
 
 
@@ -1246,10 +1290,16 @@ async def get_cycle_climate_metrics_async(
     sensor_data: Optional[Dict[str, Any]] = None,
     sys_settings: Optional[Any] = None,
     sensors: Optional[List[Dict[str, Any]]] = None,
+    heating_row: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
     """Async wrapper over get_cycle_climate_metrics for FastAPI routes and services."""
     return await asyncio.to_thread(
-        get_cycle_climate_metrics, sensor_data, sys_settings, sensors
+        get_cycle_climate_metrics,
+        sensor_data,
+        sys_settings,
+        sensors,
+        None,
+        heating_row,
     )
 
 
@@ -1280,3 +1330,4 @@ def get_time_difference_str(start_str: str, now_str: str) -> str:
         )
     except Exception:
         return "—"
+    

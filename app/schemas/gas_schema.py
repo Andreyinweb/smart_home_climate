@@ -1,41 +1,58 @@
 # app/schemas/gas_schema.py
-from datetime import datetime
-from typing import Any, Dict, Optional
-from pydantic import BaseModel, Field, field_validator
+
+import math
+from typing import Optional
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class GasUpdateInputSchema(BaseModel):
+    """Input payload for submitting gas meter readings."""
+
     gas_meter: float = Field(
-        ..., gt=0, description="Текущее значение счетчика газа (м³)"
+        ..., gt=0, description="Current gas meter reading (m3)"
     )
     start_of_month_gas_meter: Optional[float] = Field(
-        None, ge=0, description="Показания счетчика на начало месяца (м³)"
+        default=None, ge=0, description="Start-of-month gas meter reading (m3)"
     )
 
     @field_validator("gas_meter")
     @classmethod
-    def validate_gas_meter(cls, v: float) -> float:
-        return round(v, 3)
+    def validate_gas_meter(cls, value: float) -> float:
+        if not math.isfinite(value):
+            raise ValueError("Gas meter reading must be a finite number.")
+        return round(value, 3)
 
     @field_validator("start_of_month_gas_meter")
     @classmethod
-    def validate_start_of_month(cls, v: Optional[float]) -> Optional[float]:
-        if v is not None:
-            return round(v, 3)
-        return v
+    def validate_start_of_month(cls, value: Optional[float]) -> Optional[float]:
+        if value is not None:
+            if not math.isfinite(value):
+                raise ValueError("Start-of-month reading must be a finite number.")
+            return round(value, 3)
+        return value
 
 
 class GasRecordSchema(BaseModel):
-    id: int
+    """Full 22-column schema matching gas_table in SQLite."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int = Field(ge=1)
     timestamp: str
+    start_of_month_gas_meter: Optional[float] = None
     gas_meter: Optional[float] = None
     gas_difference: Optional[float] = None
-    start_of_month_gas_meter: Optional[float] = None
     average_street_temp: Optional[float] = None
-    average_basement_temp: Optional[float] = None
+    average_indoor_temp: Optional[float] = None
     delta_T: Optional[float] = None
     gas_per_hour: Optional[float] = None
+    gas_per_day: Optional[float] = None
     gas_per_month: Optional[float] = None
+    gas_interval_hour: Optional[float] = None
+    gas_interval_day: Optional[float] = None
+    delta_T_interval: Optional[float] = None
+    interval_coefficient_gas: Optional[float] = None
     hot_water_per_month: Optional[float] = None
     hot_water_per_hour: Optional[float] = None
     coefficient_gas: Optional[float] = None
@@ -43,19 +60,18 @@ class GasRecordSchema(BaseModel):
     cost_of_gas: Optional[float] = None
     gas_forecast: Optional[float] = None
     projected_price: Optional[float] = None
-    note: Optional[str] = None
-
-    class Config:
-        from_attributes = True
 
 
 class GasPageContextSchema(BaseModel):
+    """Template context model for the /gas summary and input page."""
+
     website_return_time: int = 60
-    current_gas: str = "Не установлено"
-    start_of_month_gas: str = "0.000 м³"
+    current_gas: str = "—"
+    start_of_month_gas: str = "0.000"
     gas_input_value: str = ""
     start_gas_input_value: str = ""
-    gas_difference: str = "0.000 м³"
+    gas_difference: str = "0.000"
     cost_of_gas: str = "0.00"
     timestamp: str = "—"
     error: Optional[str] = None
+

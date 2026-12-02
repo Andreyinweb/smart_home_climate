@@ -5,7 +5,7 @@ from datetime import datetime
 import logging
 import shutil
 import subprocess
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from app.core.config import settings
 from app.core.db_settings import get_settings_db
@@ -354,6 +354,42 @@ class HeatingController:
         )
         return int(chosen["id"]) if chosen else None
 
+    @staticmethod
+    async def _cleanup_zero_or_stale_history(
+        keep_active_id: Optional[int] = None,
+    ) -> None:
+        """
+        Remove closed zero-length cycles (stop_heat_plus <= 0) and stale unclosed
+        zero-length rows left behind by crashes or forced relay shutdowns.
+        """
+        recent_rows = await db.get(
+            "history_of_heating",
+            order_col="id",
+            order_asc=False,
+            limit=30,
+            log_to_api=False,
+        )
+        bad_ids: List[int] = []
+        for row in recent_rows:
+            rid = row.get("id")
+            if rid is None:
+                continue
+            stop_plus = int(row.get("stop_heat_plus") or 0)
+            is_open = bool(row.get("status_heating"))
+            if stop_plus <= 0 and (not is_open or int(rid) != keep_active_id):
+                bad_ids.append(int(rid))
+
+        if bad_ids:
+            await db.delete(
+                "history_of_heating",
+                pk=bad_ids,
+                pk_col="id",
+                log_to_api=False,
+            )
+            logger.info(
+                f"[_cleanup_zero_or_stale_history] Removed zero/stale heating rows: {bad_ids}"
+            )
+
     async def start(self, is_automation: bool = False) -> Optional[bool]:
         """
         Start heating cycle (manual or automatic).
@@ -405,6 +441,7 @@ class HeatingController:
                 )
                 return False
 
+            await self._cleanup_zero_or_stale_history(keep_active_id=None)
             await db.upsert(
                 "heating_table",
                 [{"id": 1, "status_heating": True}],
@@ -436,6 +473,7 @@ class HeatingController:
     ) -> Optional[bool]:
         """
         Stop heating cycle (manual, automatic, or forced emergency shutdown).
+        Deletes the history row when stop_heat_plus <= 0 (no completed polling cycle).
         Returns None if another operation already holds the controller lock.
         """
         if self._lock.locked():
@@ -455,11 +493,13 @@ class HeatingController:
             )
             latest_off = rows_heating[0] if rows_heating else None
             if not latest_off or not bool(latest_off.get("status_heating")):
+                await self._cleanup_zero_or_stale_history(keep_active_id=None)
                 logger.info("[stop] Heating is already off. Stop skipped.")
                 return False
 
             rows_history = await db.get(
                 "history_of_heating",
+                where={"status_heating": True},
                 order_col="id",
                 order_asc=False,
                 limit=1,
@@ -471,13 +511,17 @@ class HeatingController:
                     "[stop] Start record not found in history_of_heating.",
                     extra={"i18n_key": "log.heat_no_history"},
                 )
-                await self.relay_turn_off(stop_programm=stop_forcibly)
+                turn_off_ok = await self.relay_turn_off(stop_programm=stop_forcibly)
+                relay_state = await self.get_relay_state()
+                if (not turn_off_ok or relay_state) and stop_forcibly == 0:
+                    return False
                 await db.upsert(
                     "heating_table",
                     [{"id": 1, "status_heating": False}],
                     pk_col="id",
                     log_to_api=False,
                 )
+                await self._cleanup_zero_or_stale_history(keep_active_id=None)
                 return True
 
             rows_sensor = await db.get(
@@ -494,7 +538,7 @@ class HeatingController:
                 else latest_heat["id"]
             )
             heat_start_id = latest_heat["id"]
-            stop_heat_plus = max(0, current_sensor_id - heat_start_id)
+            stop_heat_plus = max(0, int(current_sensor_id) - int(heat_start_id))
 
             turn_off_ok = await self.relay_turn_off(stop_programm=stop_forcibly)
             relay_state = await self.get_relay_state()
@@ -514,7 +558,7 @@ class HeatingController:
                 log_to_api=False,
             )
 
-            if stop_heat_plus == 0:
+            if stop_heat_plus <= 0:
                 await db.delete(
                     "history_of_heating",
                     pk=heat_start_id,
@@ -546,6 +590,7 @@ class HeatingController:
                     f"current_id={current_sensor_id}, diff={stop_heat_plus}"
                 )
 
+            await self._cleanup_zero_or_stale_history(keep_active_id=None)
             return True
 
     async def check_temperature(
@@ -702,3 +747,4 @@ class HeatingController:
                     },
                 )
                 await self.stop(is_automation=True)
+

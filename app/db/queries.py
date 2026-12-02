@@ -1,70 +1,101 @@
 # app/db/queries.py
 
 """
-Нестандартные SQL-запросы приложения.
+Custom application SQL queries.
 
-Единственное место, которое знает схему БД для сложных запросов (JOIN,
-подзапросы, вычисляемые признаки). Простой CRUD сюда не выносится:
-он делается через app/db/crud.py (get, upsert, delete).
+Centralized location for non-trivial queries (JOINs, subqueries, computed flags).
+Basic table CRUD stays in app/db/crud.py (get, upsert, delete).
 
-Использование:
-    from app.db import crud, queries
-    rows = await crud.query(queries.SENSOR_GRAPH_POINTS, (f"-{hours} hours",))
-
-Значения передаются только плейсхолдерами "?", тексты запросов живут только в коде.
+Parameters are always bound via "?" placeholders. Dynamic sensor columns
+(temp_<id>, humi_<id>, a_humi_<id>) are built strictly through validated integer builders.
 """
 
-# Показания датчиков с признаками проветривания и отопления для графиков.
-# Параметры: (modifier,) — модификатор времени SQLite относительно последней записи,
-#            например "-24 hours".
-# Возвращает: id, timestamp, street_temp, basement_temp, floor_temp,
-#             street_humi, basement_humi, floor_humi, vent_status (0/1), heat_status (0/1).
+from typing import Iterable
 
-SENSOR_GRAPH_POINTS = """
-SELECT
-    s.id, s.timestamp, s.street_temp, s.basement_temp, s.floor_temp,
-    s.street_humi, s.basement_humi, s.floor_humi,
-    s.a_street_humi, s.a_basement_humi, s.a_floor_humi,
-    CASE WHEN EXISTS (
-        SELECT 1 FROM ventilation_table v
-        WHERE v.id > 0 AND s.id >= v.id
-        AND (v.stop_vent_plus = 0 OR v.stop_vent_plus IS NULL OR s.id <= v.id + v.stop_vent_plus)
-    ) THEN 1 ELSE 0 END AS vent_status,
-    CASE WHEN EXISTS (
-        SELECT 1 FROM history_of_heating h
-        WHERE h.id > 0 AND s.id >= h.id
-        AND (h.stop_heat_plus = 0 OR h.stop_heat_plus IS NULL OR s.id <= h.id + h.stop_heat_plus)
-    ) THEN 1 ELSE 0 END AS heat_status
-FROM table_sensor_data s
-WHERE s.timestamp >= datetime((SELECT IFNULL(MAX(timestamp), datetime('now')) FROM table_sensor_data), ?)
-ORDER BY s.timestamp ASC;
-"""
+_ALLOWED_METRIC_PREFIXES = frozenset({"temp", "humi", "a_humi"})
 
-# Данные уличного датчика и сайта погоды для калибровки коэффициентов.
-# Параметры: (max_time_diff_seconds,) — допустимое расхождение timestamp в секундах.
-# Возвращает: hour_val, street_temp, street_humi, site_temp, site_ah.
-CALIBRATION_DATA = """
-SELECT
-    CAST(strftime('%H', s.timestamp) AS INTEGER) AS hour_val,
-    s.street_temp, s.street_humi, w.site_temp, w.site_ah
-FROM table_sensor_data s
-JOIN weather_site_table w
-    ON ABS(strftime('%s', s.timestamp) - strftime('%s', w.timestamp)) <= ?
-WHERE s.sensor_or_calc_street = 1 AND s.street_temp IS NOT NULL AND s.street_humi IS NOT NULL
-  AND s.timestamp >= datetime('now', 'localtime', ?);
-"""
-
-# Выборка показаний датчиков по шаблону даты/месяца (например, YYYY-MM-DD% или YYYY-MM%)
-SENSOR_RECORDS_BY_DATE = (
-    "SELECT * FROM table_sensor_data WHERE timestamp LIKE ? ORDER BY timestamp ASC;"
-)
-
+# Monthly gas records ordered chronologically by cycle ID.
 GAS_RECORDS_BY_MONTH = (
-    "SELECT * FROM gas_table WHERE timestamp LIKE ? ORDER BY timestamp ASC;"
+    "SELECT * FROM gas_table WHERE timestamp LIKE ? ORDER BY id ASC;"
 )
-MONTHLY_AVG_STREET_TEMP = (
-    "SELECT AVG(street_temp) AS res FROM table_sensor_data WHERE timestamp LIKE ?;"
+
+# Gas records within explicit timestamp bounds [start_ts, end_ts].
+GAS_RECORDS_BY_RANGE = (
+    "SELECT * FROM gas_table WHERE timestamp >= ? AND timestamp <= ? ORDER BY id ASC;"
 )
-MONTHLY_AVG_BASEMENT_TEMP = (
-    "SELECT AVG(basement_temp) AS res FROM table_sensor_data WHERE timestamp LIKE ?;"
+
+# Strictly previous gas record prior to a given cycle ID.
+GAS_PREVIOUS_RECORD = (
+    "SELECT * FROM gas_table WHERE id < ? ORDER BY id DESC LIMIT 1;"
 )
+
+# Latest recorded timestamps for range anchoring and cache mtime validation.
+LATEST_SENSOR_TIMESTAMP = (
+    "SELECT id, timestamp FROM table_sensor_data ORDER BY id DESC LIMIT 1;"
+)
+LATEST_GAS_TIMESTAMP = (
+    "SELECT id, timestamp FROM gas_table ORDER BY id DESC LIMIT 1;"
+)
+SENSOR_MAX_TS_IN_RANGE = (
+    "SELECT MAX(timestamp) AS max_ts FROM table_sensor_data "
+    "WHERE timestamp >= ? AND timestamp <= ?;"
+)
+GAS_MAX_TS_IN_RANGE = (
+    "SELECT MAX(timestamp) AS max_ts FROM gas_table "
+    "WHERE timestamp >= ? AND timestamp <= ?;"
+)
+
+# Ventilation and heating period rows up to max_id (sorted chronologically).
+VENT_EVENTS_UP_TO = (
+    "SELECT id, status_ventilation, stop_vent_plus "
+    "FROM ventilation_table WHERE id > 0 AND id <= ? ORDER BY id ASC;"
+)
+HEAT_EVENTS_UP_TO = (
+    "SELECT id, status_heating, stop_heat_plus "
+    "FROM history_of_heating WHERE id > 0 AND id <= ? ORDER BY id ASC;"
+)
+
+
+def build_sensor_graph_range_query(
+    sensor_ids: Iterable[int], metric_prefix: str
+) -> str:
+    """
+    Build a safe SELECT query returning id, timestamp, and <prefix>_<id> columns
+    within [start_ts, end_ts].
+    """
+    if metric_prefix not in _ALLOWED_METRIC_PREFIXES:
+        raise ValueError(f"Unsupported graph metric prefix: {metric_prefix!r}")
+
+    cols = []
+    for sid in sensor_ids:
+        if isinstance(sid, bool) or not isinstance(sid, int) or sid < 1:
+            raise ValueError(f"Invalid sensor_id for graph query: {sid!r}")
+        cols.append(f"{metric_prefix}_{sid}")
+
+    if not cols:
+        raise ValueError("sensor_ids must not be empty.")
+
+    select_cols = ", ".join(["id", "timestamp", *cols])
+    return (
+        f"SELECT {select_cols} FROM table_sensor_data "
+        f"WHERE timestamp >= ? AND timestamp <= ? ORDER BY id ASC;"
+    )
+
+
+def build_avg_temp_range_query(sensor_id: int, inclusive_start: bool = True) -> str:
+    """
+    Build a safe AVG(temp_<id>) SQL query over a timestamp range.
+
+    :param sensor_id: Positive integer ID from name_sensor.
+    :param inclusive_start: Use '>=' (True) for cumulative month start or '>' (False) for intervals.
+    """
+    if isinstance(sensor_id, bool) or not isinstance(sensor_id, int) or sensor_id < 1:
+        raise ValueError(f"Invalid sensor_id for temperature query: {sensor_id!r}")
+
+    col = f"temp_{sensor_id}"
+    start_op = ">=" if inclusive_start else ">"
+    return (
+        f"SELECT AVG({col}) AS res FROM table_sensor_data "
+        f"WHERE {col} IS NOT NULL AND timestamp {start_op} ? AND timestamp <= ?;"
+    )
+

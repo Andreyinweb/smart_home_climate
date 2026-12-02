@@ -143,6 +143,7 @@ async def _humidity_limits() -> Dict[str, Any]:
 
 def _pick_header_sensors(
     sensors: List[Dict[str, Any]],
+    heat: Optional[Dict[str, Any]] = None,
 ) -> tuple[
     Optional[Dict[str, Any]],
     Optional[Dict[str, Any]],
@@ -150,32 +151,54 @@ def _pick_header_sensors(
     List[Dict[str, Any]],
 ]:
     """
-    Select street sensor, temperature-role sensor, primary humidity-role sensor,
+    Select street sensor, active temperature sensor, primary humidity sensor,
     and list of humidity-role indoor sensors for header display.
+    Prioritizes heating_table.name_id_temp / name_id_humi with role fallback.
     """
     street_sensor = next(
         (s for s in sensors if int(s["id"]) == 1 or s.get("role") == "street"),
         None,
     )
-    indoor = [s for s in sensors if int(s["id"]) >= 2]
+    indoor = [s for s in sensors if int(s["id"]) >= 2 and s.get("role") != "street"]
+    indoor_by_id = {int(s["id"]): s for s in indoor}
 
-    temp_sensor = (
-        next((s for s in indoor if s.get("role") == "temperature"), None)
-        or next((s for s in indoor if s.get("role") == "temperature_humidity"), None)
-        or next((s for s in indoor if int(s["id"]) == 2), None)
-        or (indoor[0] if indoor else None)
+    temp_sensor: Optional[Dict[str, Any]] = None
+    if heat and heat.get("name_id_temp") is not None:
+        try:
+            temp_sensor = indoor_by_id.get(int(heat["name_id_temp"]))
+        except (TypeError, ValueError):
+            temp_sensor = None
+
+    if temp_sensor is None:
+        temp_sensor = (
+            next((s for s in indoor if s.get("role") == "temperature"), None)
+            or next((s for s in indoor if s.get("role") == "temperature_humidity"), None)
+            or next((s for s in indoor if int(s["id"]) == 2), None)
+            or (indoor[0] if indoor else None)
+        )
+
+    primary_humi_sensor: Optional[Dict[str, Any]] = None
+    if heat and heat.get("name_id_humi") is not None:
+        try:
+            primary_humi_sensor = indoor_by_id.get(int(heat["name_id_humi"]))
+        except (TypeError, ValueError):
+            primary_humi_sensor = None
+
+    if primary_humi_sensor is None:
+        primary_humi_sensor = (
+            next((s for s in indoor if s.get("role") == "humidity"), None)
+            or next((s for s in indoor if s.get("role") == "temperature_humidity"), None)
+            or temp_sensor
+        )
+
+    primary_humi_id = (
+        int(primary_humi_sensor["id"]) if primary_humi_sensor is not None else None
     )
-
-    primary_humi_sensor = (
-        next((s for s in indoor if s.get("role") == "humidity"), None)
-        or next((s for s in indoor if s.get("role") == "temperature_humidity"), None)
-        or temp_sensor
-    )
-
     humidity_sensors = [
         s
         for s in indoor
         if s.get("role") in ("humidity", "temperature_humidity")
+        or (primary_humi_id is not None and int(s["id"]) == primary_humi_id)
     ]
     if not humidity_sensors and primary_humi_sensor is not None:
         humidity_sensors = [primary_humi_sensor]
@@ -192,7 +215,7 @@ async def refresh_header() -> None:
     sensors = await _active_sensors()
 
     street_sensor, temp_sensor, primary_humi_sensor, humi_list = _pick_header_sensors(
-        sensors
+        sensors, heat=heat
     )
 
     street_id = int(street_sensor["id"]) if street_sensor else 1

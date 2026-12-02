@@ -1,57 +1,58 @@
 {# templates/web/gas.html #}
 {% extends "web/base.html" %}
 
-{% block title %}Газ{% endblock %}
+{% block title %}{{ t('gas.title') }}{% endblock %}
 
 {% block content %}
 
 <div class="page-head">
-    <h1>Газ</h1>
-    <span class="label">Замер: {{ timestamp if timestamp else '—' }}</span>
+    <h1>{{ t('gas.title') }}</h1>
+    <span class="label">{{ t('gas.measurement') }} {{ timestamp if timestamp else '—' }}</span>
 </div>
 
 {% if error is defined and error %}
 <div class="error-item">{{ ico('alert') }}<span>{{ error }}</span></div>
 {% endif %}
 
-<!-- ПОКАЗАТЕЛИ -->
+<!-- MONTHLY SUMMARY CARDS -->
 <section class="stats">
     <div class="stat">
-        <div class="label">На начало месяца</div>
-        <b>{{ start_of_month_gas if start_of_month_gas else '0.000 м³' }}</b>
+        <div class="label">{{ t('gas.card_start_month') }}</div>
+        <b>{{ start_of_month_gas if start_of_month_gas else ('0.000 ' ~ t('unit.m3')) }}</b>
     </div>
     <div class="stat">
-        <div class="label">Текущие показания</div>
-        <b class="text-blue">{{ current_gas if current_gas else 'Не установлено' }}</b>
+        <div class="label">{{ t('gas.card_current') }}</div>
+        <b class="text-blue">{{ current_gas if current_gas else t('gas.not_set') }}</b>
     </div>
     <div class="stat">
-        <div class="label">Расход с начала месяца</div>
-        <b class="text-warn">{{ gas_difference if gas_difference else '0.000 м³' }}</b>
+        <div class="label">{{ t('gas.card_consumed') }}</div>
+        <b class="text-warn">{{ gas_difference if gas_difference else ('0.000 ' ~ t('unit.m3')) }}</b>
     </div>
     <div class="stat">
-        <div class="label">Сумма на данный момент</div>
+        <div class="label">{{ t('gas.card_cost') }}</div>
         <b class="text-green">{{ cost_of_gas if cost_of_gas else '0.00' }}</b>
     </div>
 </section>
 
-<!-- ВВОД ПОКАЗАНИЙ -->
+<!-- METER INPUT FORM -->
 <form class="card stack" action="/api/gas/update" method="post">
-    <div class="card-title">Ввод показаний</div>
+    <div class="card-title">{{ t('gas.form_title') }}</div>
 
     <div class="field">
-        <label class="label" for="gas_meter">Новое значение счётчика, м³</label>
+        <label class="label" for="gas_meter">{{ t('gas.label_gas_meter') }}</label>
         <input type="number" id="gas_meter" name="gas_meter" class="inp"
-               step="0.001" min="0" placeholder="Например: 1234.567"
+               step="0.001" min="0" placeholder="{{ t('gas.placeholder_meter') }}"
                value="{{ gas_input_value if gas_input_value else '' }}" required>
     </div>
 
     <div class="field">
-        <label class="label" for="start_of_month_gas_meter">Показания на начало месяца, м³</label>
+        <label class="label" for="start_of_month_gas_meter">{{ t('gas.label_start_month') }}</label>
         <input type="number" id="start_of_month_gas_meter" name="start_of_month_gas_meter" class="inp"
-               step="0.001" min="0" placeholder="Например: 1200.000">
+               step="0.001" min="0" placeholder="{{ t('gas.placeholder_start') }}">
     </div>
 
-    <button type="submit" class="btn btn-start">Сохранить показания</button>
+    <button type="submit" class="btn btn-start">{{ t('gas.save_btn') }}</button>
 </form>
 
 {% endblock %}
+

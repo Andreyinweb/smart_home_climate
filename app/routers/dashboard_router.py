@@ -89,6 +89,37 @@ def _is_climate_display_sensor(sensor: Dict[str, Any], include_street: bool) -> 
     return sid >= 2 and role in _CLIMATE_ROLES
 
 
+async def _cleanup_zero_or_stale_ventilation(
+    keep_active_id: Optional[int] = None,
+) -> None:
+    """Remove closed zero-length cycles (stop_vent_plus <= 0) and stale unclosed rows."""
+    recent_rows = await db.get(
+        "ventilation_table",
+        order_col="id",
+        order_asc=False,
+        limit=30,
+        log_to_api=False,
+    )
+    bad_ids: List[int] = []
+    for row in recent_rows:
+        rid = row.get("id")
+        if rid is None:
+            continue
+        stop_plus = int(row.get("stop_vent_plus") or 0)
+        is_open = bool(row.get("status_ventilation"))
+        if stop_plus <= 0 and (not is_open or int(rid) != keep_active_id):
+            bad_ids.append(int(rid))
+
+    if bad_ids:
+        await db.delete(
+            "ventilation_table",
+            pk=bad_ids,
+            pk_col="id",
+            log_to_api=False,
+        )
+        api_log.info(f"Removed zero/stale ventilation rows: {bad_ids}")
+
+
 router = APIRouter(
     tags=["Dashboard & Web UI"],
 )
@@ -483,6 +514,7 @@ async def start_ventilation():
         )
         latest_sensor = latest_sensor_rows[0] if latest_sensor_rows else None
         if latest_sensor:
+            await _cleanup_zero_or_stale_ventilation(keep_active_id=None)
             data_to_write = {
                 "id": latest_sensor["id"],
                 "status_ventilation": True,
@@ -511,7 +543,7 @@ async def start_ventilation():
 
 @router.post("/api/ventilation/stop")
 async def stop_ventilation():
-    """Stop manual ventilation and restore previous polling interval."""
+    """Stop manual ventilation, delete zero-length cycle if <1 poll elapsed, and restore interval."""
     sys_settings = await get_settings_db()
     latest_vent_rows = await db.get(
         "ventilation_table", order_col="id", order_asc=False, limit=1, log_to_api=False
@@ -526,36 +558,41 @@ async def stop_ventilation():
             log_to_api=False,
         )
         latest_sensor = latest_sensor_rows[0] if latest_sensor_rows else None
-        if latest_sensor:
-            stop_vent_plus = latest_sensor["id"] - latest_vent["id"]
+        stop_vent_plus = (
+            max(0, int(latest_sensor["id"]) - int(latest_vent["id"]))
+            if latest_sensor
+            else 0
+        )
 
-            if stop_vent_plus == 0:
-                await db.delete(
-                    "ventilation_table",
-                    pk=latest_vent["id"],
-                    pk_col="id",
-                    log_to_api=False,
-                )
-                api_log.info(
-                    f"Removed ventilation record (stop_vent_plus=0): id={latest_vent['id']}"
-                )
-            else:
-                data_to_write = {
-                    "id": latest_vent["id"],
-                    "status_ventilation": False,
-                    "stop_vent_plus": stop_vent_plus,
-                }
-                await db.upsert(
-                    "ventilation_table", [data_to_write], pk_col="id", log_to_api=False
-                )
-                api_log.info(
-                    f"Ventilation stopped: start_id={latest_vent['id']}, "
-                    f"stop_id={latest_sensor['id']}, diff={stop_vent_plus}"
-                )
-
-            dto = SystemSettingsUpdate(
-                interval_seconds=sys_settings.previous_interval_in_seconds
+        if stop_vent_plus <= 0:
+            await db.delete(
+                "ventilation_table",
+                pk=latest_vent["id"],
+                pk_col="id",
+                log_to_api=False,
             )
+            api_log.info(
+                f"Removed ventilation record (stop_vent_plus=0): id={latest_vent['id']}"
+            )
+        else:
+            data_to_write = {
+                "id": latest_vent["id"],
+                "status_ventilation": False,
+                "stop_vent_plus": stop_vent_plus,
+            }
+            await db.upsert(
+                "ventilation_table", [data_to_write], pk_col="id", log_to_api=False
+            )
+            api_log.info(
+                f"Ventilation stopped: start_id={latest_vent['id']}, "
+                f"stop_id={latest_sensor['id']}, diff={stop_vent_plus}"
+            )
+
+        prev_interval = getattr(sys_settings, "previous_interval_in_seconds", None)
+        if prev_interval:
+            dto = SystemSettingsUpdate(interval_seconds=prev_interval)
             await update_settings(update_dto=dto)
 
+    await _cleanup_zero_or_stale_ventilation(keep_active_id=None)
     return RedirectResponse(url="/ventilation", status_code=status.HTTP_303_SEE_OTHER)
+

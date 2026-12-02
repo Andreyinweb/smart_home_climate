@@ -19,6 +19,11 @@ class SensorRole(str, Enum):
     TEMPERATURE_HUMIDITY = "temperature_humidity"
 
 
+class SensorLinkType(str, Enum):
+    FALLBACK = "fallback"
+    VIRTUAL = "virtual"
+
+
 INDOOR_SENSOR_ROLES = (
     SensorRole.TEMPERATURE_HUMIDITY.value,
     SensorRole.TEMPERATURE.value,
@@ -80,12 +85,32 @@ class SensorRecord(BaseModel):
         elif self.mac is None:
             raise ValueError(t("sensors.err_mac_required", name=self.name))
 
-        # Sensor #1 (Street) and sensor #2 (default heating/programmer) cannot be disabled.
-        if self.id in (1, 2):
-            self.enabled = True
-
+        # Outdoor sensor #1 (Street) cannot be disabled.
         if self.id == 1:
+            self.enabled = True
             self.name = t("sensors.street_name")
             self.role = SensorRole.MONITOR
 
         return self
+
+
+class SensorLinkRecord(BaseModel):
+    """Schema representing a restoration link entry in sensor_links."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: Optional[int] = Field(default=None, ge=1)
+    target_sensor_id: int = Field(ge=1)
+    source_sensor_id: int = Field(ge=1)
+    link_type: SensorLinkType = Field(default=SensorLinkType.FALLBACK)
+    temp_offset: float = Field(default=0.0)
+    temp_gradient_per_m: float = Field(default=0.0)
+    ah_ratio: float = Field(default=1.0, gt=0.0)
+    priority: int = Field(default=1, ge=1)
+
+    @model_validator(mode="after")
+    def validate_distinct_sensors(self) -> "SensorLinkRecord":
+        if self.target_sensor_id == self.source_sensor_id:
+            raise ValueError(t("sensors.err_link_self"))
+        return self
+    

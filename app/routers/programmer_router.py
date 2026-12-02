@@ -17,6 +17,7 @@ from app.dependencies import (
     get_template_path,
     get_templates,
 )
+from app.services.climate_service import invalidate_climate_cache
 from app.services.header_service import refresh_header
 from app.services.programmer_service import Programmer
 
@@ -368,6 +369,7 @@ async def select_temperature_sensor(
             detail=t("prog.err_sensor_invalid"),
         )
     await programmer.evaluate()
+    invalidate_climate_cache()
     await refresh_header()
     return RedirectResponse(url="/programmer", status_code=status.HTTP_303_SEE_OTHER)
 
@@ -385,6 +387,7 @@ async def select_humidity_sensor(
             detail=t("prog.err_sensor_invalid"),
         )
     await programmer.evaluate()
+    invalidate_climate_cache()
     await refresh_header()
     return RedirectResponse(url="/programmer", status_code=status.HTTP_303_SEE_OTHER)
 

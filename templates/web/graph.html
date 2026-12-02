@@ -1,61 +1,704 @@
 {# templates/web/graph.html #}
 {% extends "web/base.html" %}
 
-{% block title %}Графики{% endblock %}
+{% block title %}{{ t('graphs.title') }}{% endblock %}
 
 {% block content %}
 
 <div class="page-head">
-    <h1>Графики</h1>
+    <h1>{{ t('graphs.title') }}</h1>
+    <span class="label" id="graphMeta"></span>
 </div>
 
-<!-- ВЫБОР ГРАФИКА И ПЕРИОДА -->
-<form class="card stack" method="get" action="/graphs">
+<!-- GRAPH TYPE & PERIOD CONTROLS -->
+<form class="card stack" id="graphForm" method="get" action="/graphs">
+    <div class="field">
+        <label class="label" for="graph_type">{{ t('graphs.type_label') }}</label>
+        <select id="graph_type" name="graph_type" class="inp">
+            <option value="temperature" {% if graph_type == 'temperature' %}selected{% endif %}>{{ t('graphs.type_temperature') }}</option>
+            <option value="humidity" {% if graph_type == 'humidity' %}selected{% endif %}>{{ t('graphs.type_humidity') }}</option>
+            <option value="abs_humidity" {% if graph_type == 'abs_humidity' %}selected{% endif %}>{{ t('graphs.type_abs_humidity') }}</option>
+            <option value="gas_monthly" {% if graph_type == 'gas_monthly' %}selected{% endif %}>{{ t('graphs.type_gas_monthly') }}</option>
+            <option value="gas_interval" {% if graph_type == 'gas_interval' %}selected{% endif %}>{{ t('graphs.type_gas_interval') }}</option>
+        </select>
+    </div>
+
+    <div class="graph-presets" role="group" aria-label="{{ t('graphs.presets_label') }}">
+        <button type="button" class="graph-chip{% if period == '24h' %} active{% endif %}" data-preset="24h">{{ t('graphs.preset_24h') }}</button>
+        <button type="button" class="graph-chip{% if period == 'day' %} active{% endif %}" data-preset="day">{{ t('graphs.preset_day') }}</button>
+        <button type="button" class="graph-chip{% if period == 'week' %} active{% endif %}" data-preset="week">{{ t('graphs.preset_week') }}</button>
+        <button type="button" class="graph-chip{% if period == 'month' %} active{% endif %}" data-preset="month">{{ t('graphs.preset_month') }}</button>
+    </div>
+
     <div class="fields">
-        <div class="field wide">
-            <label class="label" for="graph_type">График</label>
-            <select id="graph_type" name="graph_type" class="inp" onchange="this.form.submit()">
-                <option value="temperature" {% if graph_type == 'temperature' %}selected{% endif %}>Температура</option>
-                <option value="humidity" {% if graph_type == 'humidity' %}selected{% endif %}>Влажность (отн.)</option>
-                <option value="abs_humidity" {% if graph_type == 'abs_humidity' %}selected{% endif %}>Влажность (абс.)</option>
-                <option value="gas" {% if graph_type == 'gas' %}selected{% endif %}>Газ</option>
-            </select>
+        <div class="field">
+            <label class="label" for="date_from">{{ t('graphs.date_from') }}</label>
+            <input type="date" id="date_from" name="date_from" class="inp" value="{{ date_from }}">
         </div>
         <div class="field">
-            <label class="label" for="target_date">Сутки</label>
-            <input type="date" id="target_date" name="target_date" class="inp" value="{{ target_date }}">
-        </div>
-        <div class="field">
-            <label class="label" for="target_month">Месяц</label>
-            <input type="month" id="target_month" name="target_month" class="inp" value="{{ target_month }}">
+            <label class="label" for="date_to">{{ t('graphs.date_to') }}</label>
+            <input type="date" id="date_to" name="date_to" class="inp" value="{{ date_to }}">
         </div>
     </div>
 
+    <input type="hidden" id="periodInput" name="period" value="{{ period }}">
+
     <div class="btn-row">
-        <button type="submit" class="btn btn-start">Показать</button>
-        <a href="/graphs?graph_type={{ graph_type }}" class="btn btn-ghost">Сбросить</a>
+        <button type="submit" class="btn btn-start">{{ t('graphs.show_btn') }}</button>
+        <button type="button" id="resetFiltersBtn" class="btn btn-ghost">{{ t('graphs.reset_btn') }}</button>
     </div>
 </form>
 
-<!-- ГРАФИК -->
-<section class="card">
-    <img id="graph-image" class="graph-img" alt="График"
-         src="{{ graph_url }}{% if request.url.query %}?{{ request.url.query }}{% endif %}">
+<!-- CHART TOOLBAR & CANVAS -->
+<section class="card stack">
+    <div class="graph-toolbar">
+        <div class="graph-mode-group" id="layoutToggle">
+            <button type="button" class="graph-chip active" data-layout="panels">{{ t('graphs.mode_panels') }}</button>
+            <button type="button" class="graph-chip" data-layout="combined">{{ t('graphs.mode_combined') }}</button>
+        </div>
+        <button type="button" id="resetZoomBtn" class="graph-chip">{{ t('graphs.reset_zoom') }}</button>
+    </div>
+
+    <div class="graph-chips" id="sensorChips"></div>
+
+    <div class="graph-legend" id="eventLegend" hidden>
+        <span class="graph-legend-item"><i class="graph-dot-vent"></i>{{ t('graphs.legend_vent') }}</span>
+        <span class="graph-legend-item"><i class="graph-dot-heat"></i>{{ t('graphs.legend_heat') }}</span>
+    </div>
+
+    <div id="graphError" class="error-item" hidden>
+        {{ ico('alert') }}
+        <span id="graphErrorText"></span>
+    </div>
+
+    <div id="graphEmpty" class="empty label" hidden>{{ t('graphs.no_data') }}</div>
+
+    <div id="graphCanvas" class="graph-canvas"></div>
 </section>
 
 {% endblock %}
 
 {% block scripts %}
+<script src="/static/js/echarts.min.js"></script>
 <script>
-    // График строится в фоне: через 10 секунд перезагружаем картинку с новой отметкой времени
-    document.addEventListener('DOMContentLoaded', () => {
-        setTimeout(() => {
-            const img = document.getElementById('graph-image');
-            if (img) {
-                const sep = img.src.includes('?') ? '&' : '?';
-                img.src = img.src + sep + 't=' + new Date().getTime();
+(function () {
+    const I18N = {{ {
+        'all': t('graphs.sensors_all'),
+        'loading': t('graphs.loading'),
+        'load_error': t('graphs.load_error'),
+        'echarts_missing': t('graphs.echarts_missing'),
+        'points': t('graphs.points_short'),
+        'vent': t('graphs.legend_vent'),
+        'heat': t('graphs.legend_heat'),
+        'limit_min': t('graphs.limit_min'),
+        'limit_max': t('graphs.limit_max'),
+        'tt_gas_per_day': t('graphs.tt_gas_per_day'),
+        'tt_delta_t': t('graphs.tt_delta_t'),
+        'tt_gas_diff': t('graphs.tt_gas_diff'),
+        'tt_cost': t('graphs.tt_cost'),
+        'tt_gas_meter': t('graphs.tt_gas_meter'),
+        'unit_m3': t('unit.m3'),
+    } | tojson }};
+
+    const form = document.getElementById('graphForm');
+    const typeSelect = document.getElementById('graph_type');
+    const dateFromInput = document.getElementById('date_from');
+    const dateToInput = document.getElementById('date_to');
+    const periodInput = document.getElementById('periodInput');
+    const presetButtons = document.querySelectorAll('[data-preset]');
+    const layoutToggle = document.getElementById('layoutToggle');
+    const layoutButtons = document.querySelectorAll('[data-layout]');
+    const resetFiltersBtn = document.getElementById('resetFiltersBtn');
+    const resetZoomBtn = document.getElementById('resetZoomBtn');
+    const sensorChipsEl = document.getElementById('sensorChips');
+    const eventLegendEl = document.getElementById('eventLegend');
+    const graphMetaEl = document.getElementById('graphMeta');
+    const errorBox = document.getElementById('graphError');
+    const errorText = document.getElementById('graphErrorText');
+    const emptyEl = document.getElementById('graphEmpty');
+    const canvasEl = document.getElementById('graphCanvas');
+
+    let chart = null;
+    let currentData = null;
+    let currentLayout = 'panels'; // 'panels' | 'combined'
+    let visibleSeriesIds = null;  // Set<string> | null (null = all visible)
+    let fetchSeq = 0;
+
+    function escHtml(str) {
+        return String(str)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
+    }
+
+    function toIsoTs(ts) {
+        return String(ts || '').replace(' ', 'T');
+    }
+
+    function fmtTsShort(ts) {
+        const clean = String(ts || '').replace('T', ' ');
+        if (clean.length < 16) return clean;
+        return clean.slice(8, 10) + '.' + clean.slice(5, 7) + ' ' + clean.slice(11, 16);
+    }
+
+    function fmtTsFull(ts) {
+        const clean = String(ts || '').replace('T', ' ');
+        if (clean.length < 16) return clean;
+        return clean.slice(8, 10) + '.' + clean.slice(5, 7) + '.' + clean.slice(0, 4) + ' ' + clean.slice(11, 16);
+    }
+
+    function readThemeVars() {
+        const cs = getComputedStyle(document.documentElement);
+        const get = (name, fb) => (cs.getPropertyValue(name).trim() || fb);
+        return {
+            text: get('--text', '#e9e6ff'),
+            label: get('--label', '#9a95c8'),
+            line: get('--line', '#2f2c58'),
+            card: get('--card', '#1c1a3a'),
+            inner: get('--inner', '#0f0e22'),
+            accent: get('--accent', '#7c3acd'),
+        };
+    }
+
+    function setError(msg) {
+        if (msg) {
+            errorText.textContent = msg;
+            errorBox.hidden = false;
+        } else {
+            errorBox.hidden = true;
+            errorText.textContent = '';
+        }
+    }
+
+    function markPresets(activePreset) {
+        presetButtons.forEach((btn) => {
+            btn.classList.toggle('active', btn.dataset.preset === activePreset);
+        });
+    }
+
+    function syncUrl() {
+        try {
+            const url = new URL(window.location.href);
+            url.searchParams.set('graph_type', typeSelect.value);
+            if (periodInput.value && periodInput.value !== 'custom') {
+                url.searchParams.set('period', periodInput.value);
+            } else {
+                url.searchParams.delete('period');
             }
-        }, 10000);
+            if (periodInput.value === 'custom') {
+                if (dateFromInput.value) url.searchParams.set('date_from', dateFromInput.value);
+                if (dateToInput.value) url.searchParams.set('date_to', dateToInput.value);
+            } else {
+                url.searchParams.delete('date_from');
+                url.searchParams.delete('date_to');
+            }
+            window.history.replaceState({}, '', url.toString());
+        } catch (e) {}
+    }
+
+    function getVisibleSeries() {
+        if (!currentData || !currentData.series) return [];
+        if (currentData.is_gas || !visibleSeriesIds) return currentData.series;
+        const filtered = currentData.series.filter((s) => visibleSeriesIds.has(s.id));
+        return filtered.length ? filtered : currentData.series;
+    }
+
+    function renderSensorChips() {
+        if (!currentData || currentData.is_gas || !currentData.series || !currentData.series.length) {
+            sensorChipsEl.innerHTML = '';
+            sensorChipsEl.hidden = true;
+            return;
+        }
+        sensorChipsEl.hidden = false;
+        const allIds = currentData.series.map((s) => s.id);
+        const allSelected = !visibleSeriesIds || allIds.every((id) => visibleSeriesIds.has(id));
+
+        const parts = [];
+        parts.push(
+            '<button type="button" class="graph-chip' + (allSelected ? ' active' : '') +
+            '" data-sensor-all="1">' + escHtml(I18N.all) + '</button>'
+        );
+
+        currentData.series.forEach((s) => {
+            const active = !visibleSeriesIds || visibleSeriesIds.has(s.id);
+            let latestText = '';
+            for (let i = s.values.length - 1; i >= 0; i--) {
+                if (s.values[i] !== null && s.values[i] !== undefined) {
+                    latestText = ' ' + Number(s.values[i]).toFixed(s.decimals) + (s.unit || '');
+                    break;
+                }
+            }
+            parts.push(
+                '<button type="button" class="graph-chip' + (active ? ' active' : '') +
+                '" data-sensor-id="' + escHtml(s.id) + '">' +
+                '<i class="graph-chip-dot" style="background:' + escHtml(s.color) + '"></i>' +
+                escHtml(s.name) +
+                (latestText ? '<span class="graph-chip-val">' + escHtml(latestText) + '</span>' : '') +
+                '</button>'
+            );
+        });
+
+        sensorChipsEl.innerHTML = parts.join('');
+        sensorChipsEl.querySelector('[data-sensor-all]')?.addEventListener('click', () => {
+            visibleSeriesIds = null;
+            renderSensorChips();
+            renderChart();
+        });
+        sensorChipsEl.querySelectorAll('[data-sensor-id]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const sid = btn.getAttribute('data-sensor-id');
+                if (!sid) return;
+                if (!visibleSeriesIds) {
+                    visibleSeriesIds = new Set(allIds);
+                }
+                if (visibleSeriesIds.has(sid)) {
+                    if (visibleSeriesIds.size > 1) {
+                        visibleSeriesIds.delete(sid);
+                    }
+                } else {
+                    visibleSeriesIds.add(sid);
+                }
+                if (visibleSeriesIds.size === allIds.length) {
+                    visibleSeriesIds = null;
+                }
+                renderSensorChips();
+                renderChart();
+            });
+        });
+    }
+
+    function buildMarkAreas(data) {
+        if (data.is_gas) return [];
+        const areas = [];
+        (data.vent_spans || []).forEach((span) => {
+            areas.push([
+                { xAxis: toIsoTs(span[0]), itemStyle: { color: 'rgba(52, 152, 219, 0.20)' } },
+                { xAxis: toIsoTs(span[1]) },
+            ]);
+        });
+        (data.heat_spans || []).forEach((span) => {
+            areas.push([
+                { xAxis: toIsoTs(span[0]), itemStyle: { color: 'rgba(230, 126, 34, 0.22)' } },
+                { xAxis: toIsoTs(span[1]) },
+            ]);
+        });
+        return areas;
+    }
+
+    function buildLimitLines(ser) {
+        const lines = [];
+        if (ser.min_limit !== null && ser.min_limit !== undefined) {
+            lines.push({
+                yAxis: ser.min_limit,
+                lineStyle: { color: '#3498db', type: 'dashed', width: 1.5 },
+                label: { formatter: I18N.limit_min + ' ' + ser.min_limit, position: 'insideStartTop' },
+            });
+        }
+        if (ser.max_limit !== null && ser.max_limit !== undefined) {
+            lines.push({
+                yAxis: ser.max_limit,
+                lineStyle: { color: '#e74c3c', type: 'dashed', width: 1.5 },
+                label: { formatter: I18N.limit_max + ' ' + ser.max_limit, position: 'insideStartBottom' },
+            });
+        }
+        return lines;
+    }
+
+    function findActiveEvents(isoTs) {
+        if (!currentData || currentData.is_gas) return [];
+        const badges = [];
+        const check = (spans, label, color) => {
+            for (let i = 0; i < spans.length; i++) {
+                const s = toIsoTs(spans[i][0]);
+                const e = toIsoTs(spans[i][1]);
+                if (isoTs >= s && isoTs <= e) {
+                    badges.push('<span style="color:' + color + ';font-weight:600">' + escHtml(label) + '</span>');
+                    break;
+                }
+            }
+        };
+        check(currentData.vent_spans || [], I18N.vent, '#3498db');
+        check(currentData.heat_spans || [], I18N.heat, '#e67e22');
+        return badges;
+    }
+
+    function formatTooltip(params) {
+        const items = Array.isArray(params) ? params : [params];
+        if (!items.length || !currentData) return '';
+
+        const first = items[0];
+        const tsIso = Array.isArray(first.value) ? first.value[0] : first.axisValueLabel;
+        const idx = first.dataIndex;
+        const lines = ['<div style="font-weight:600;margin-bottom:4px">' + escHtml(fmtTsFull(tsIso)) + '</div>'];
+
+        const evBadges = findActiveEvents(tsIso);
+        if (evBadges.length) {
+            lines.push('<div style="margin-bottom:4px">' + evBadges.join(' · ') + '</div>');
+        }
+
+        const seenSeries = new Set();
+        items.forEach((p) => {
+            if (seenSeries.has(p.seriesName)) return;
+            seenSeries.add(p.seriesName);
+            const rawVal = Array.isArray(p.value) ? p.value[1] : p.value;
+            if (rawVal === null || rawVal === undefined || Number.isNaN(rawVal)) return;
+            const serMeta = currentData.series.find((s) => s.name === p.seriesName);
+            const dec = serMeta ? serMeta.decimals : 2;
+            const unit = serMeta && serMeta.unit ? ' ' + serMeta.unit : '';
+            lines.push(
+                '<div>' + p.marker + '<span>' + escHtml(p.seriesName) + ':</span> <b>' +
+                Number(rawVal).toFixed(dec) + escHtml(unit) + '</b></div>'
+            );
+        });
+
+        if (currentData.is_gas && currentData.extra && currentData.extra[idx]) {
+            const ex = currentData.extra[idx];
+            const addEx = (lbl, val, unit) => {
+                if (val === null || val === undefined) return;
+                lines.push('<div style="opacity:.85">' + escHtml(lbl) + ': <b>' + escHtml(val) + (unit ? ' ' + escHtml(unit) : '') + '</b></div>');
+            };
+            lines.push('<div style="border-top:1px solid rgba(128,128,128,.25);margin:4px 0"></div>');
+            if (currentData.graph_type === 'gas_interval') {
+                addEx(I18N.tt_gas_per_day, ex.gas_interval_day, I18N.unit_m3);
+                addEx(I18N.tt_delta_t, ex.delta_T_interval, '°C');
+                addEx(I18N.tt_gas_meter, ex.gas_meter, I18N.unit_m3);
+            } else {
+                addEx(I18N.tt_gas_per_day, ex.gas_per_day, I18N.unit_m3);
+                addEx(I18N.tt_delta_t, ex.delta_T, '°C');
+                addEx(I18N.tt_gas_diff, ex.gas_difference, I18N.unit_m3);
+                addEx(I18N.tt_cost, ex.cost_of_gas, '');
+            }
+        }
+
+        return lines.join('');
+    }
+
+    function renderChart() {
+        if (typeof window.echarts === 'undefined') {
+            setError(I18N.echarts_missing);
+            canvasEl.style.height = '0px';
+            return;
+        }
+        setError('');
+
+        if (!currentData || !currentData.timestamps || !currentData.timestamps.length) {
+            emptyEl.hidden = false;
+            canvasEl.style.height = '0px';
+            if (chart) chart.clear();
+            return;
+        }
+        emptyEl.hidden = true;
+
+        const theme = readThemeVars();
+        const visibleSeries = getVisibleSeries();
+        const useCombined = !currentData.is_gas && currentLayout === 'combined';
+        const isoTimes = currentData.timestamps.map(toIsoTs);
+        const markAreas = buildMarkAreas(currentData);
+
+        const panelHeight = 205;
+        const topPad = 36;
+        const panelGap = 38;
+        const bottomZoomSpace = 66;
+        const totalHeight = useCombined
+            ? 380
+            : Math.max(320, topPad + visibleSeries.length * panelHeight + Math.max(0, visibleSeries.length - 1) * panelGap + bottomZoomSpace);
+
+        canvasEl.style.height = totalHeight + 'px';
+
+        if (!chart) {
+            chart = window.echarts.init(canvasEl);
+        } else {
+            chart.resize();
+        }
+
+        const grids = [];
+        const xAxes = [];
+        const yAxes = [];
+        const seriesOpts = [];
+
+        if (useCombined) {
+            grids.push({
+                left: 46,
+                right: 16,
+                top: 32,
+                bottom: bottomZoomSpace,
+            });
+            xAxes.push({
+                type: 'time',
+                gridIndex: 0,
+                axisLine: { lineStyle: { color: theme.line } },
+                axisLabel: { color: theme.label, fontSize: 10 },
+                splitLine: { show: true, lineStyle: { color: theme.line, type: 'dotted', opacity: 0.5 } },
+            });
+            yAxes.push({
+                type: 'value',
+                gridIndex: 0,
+                scale: true,
+                axisLabel: { color: theme.label, fontSize: 10, formatter: '{value}' + (currentData.unit || '') },
+                splitLine: { lineStyle: { color: theme.line, type: 'dotted', opacity: 0.6 } },
+            });
+
+            visibleSeries.forEach((ser, idx) => {
+                const points = isoTimes.map((t, i) => [t, ser.values[i]]);
+                const limLines = buildLimitLines(ser);
+                const opts = {
+                    name: ser.name,
+                    type: 'line',
+                    xAxisIndex: 0,
+                    yAxisIndex: 0,
+                    data: points,
+                    showSymbol: points.length <= 90,
+                    symbolSize: 5,
+                    smooth: false,
+                    connectNulls: false,
+                    lineStyle: { width: 2, color: ser.color },
+                    itemStyle: { color: ser.color },
+                };
+                if (idx === 0 && markAreas.length) {
+                    opts.markArea = { silent: true, data: markAreas };
+                }
+                if (limLines.length) {
+                    opts.markLine = { symbol: ['none', 'none'], silent: true, data: limLines };
+                }
+                seriesOpts.push(opts);
+            });
+        } else {
+            visibleSeries.forEach((ser, idx) => {
+                const topPx = topPad + idx * (panelHeight + panelGap);
+                const isLast = idx === visibleSeries.length - 1;
+                grids.push({
+                    left: 50,
+                    right: 16,
+                    top: topPx,
+                    height: panelHeight,
+                });
+                xAxes.push({
+                    type: 'time',
+                    gridIndex: idx,
+                    axisLine: { lineStyle: { color: theme.line } },
+                    axisLabel: {
+                        color: theme.label,
+                        fontSize: 10,
+                        show: true,
+                    },
+                    splitLine: { show: true, lineStyle: { color: theme.line, type: 'dotted', opacity: 0.45 } },
+                });
+                yAxes.push({
+                    type: 'value',
+                    gridIndex: idx,
+                    scale: true,
+                    name: ser.name + (ser.unit ? ' (' + ser.unit + ')' : ''),
+                    nameLocation: 'end',
+                    nameGap: 8,
+                    nameTextStyle: { color: ser.color, fontWeight: 600, fontSize: 12, align: 'left' },
+                    axisLabel: { color: theme.label, fontSize: 10 },
+                    splitLine: { lineStyle: { color: theme.line, type: 'dotted', opacity: 0.6 } },
+                });
+
+                const points = isoTimes.map((t, i) => [t, ser.values[i]]);
+                const limLines = buildLimitLines(ser);
+                let latestIdx = -1;
+                for (let i = ser.values.length - 1; i >= 0; i--) {
+                    if (ser.values[i] !== null && ser.values[i] !== undefined) {
+                        latestIdx = i;
+                        break;
+                    }
+                }
+
+                const opts = {
+                    name: ser.name,
+                    type: 'line',
+                    xAxisIndex: idx,
+                    yAxisIndex: idx,
+                    data: points,
+                    showSymbol: points.length <= 120,
+                    symbolSize: 4,
+                    smooth: false,
+                    connectNulls: false,
+                    lineStyle: { width: 2, color: ser.color },
+                    itemStyle: { color: ser.color },
+                };
+                if (markAreas.length) {
+                    opts.markArea = { silent: true, data: markAreas };
+                }
+                if (limLines.length) {
+                    opts.markLine = { symbol: ['none', 'none'], silent: true, data: limLines };
+                }
+                if (latestIdx >= 0) {
+                    const lastVal = Number(ser.values[latestIdx]).toFixed(ser.decimals) + (ser.unit || '');
+                    opts.markPoint = {
+                        symbol: 'pin',
+                        symbolSize: 32,
+                        data: [{ coord: [isoTimes[latestIdx], ser.values[latestIdx]], value: lastVal }],
+                        label: { fontSize: 10, color: '#fff', formatter: lastVal },
+                    };
+                }
+                if (isLast) {
+                    xAxes[idx].axisTick = { show: true };
+                }
+                seriesOpts.push(opts);
+            });
+        }
+
+        const allXIndices = xAxes.map((_, i) => i);
+
+        chart.setOption(
+            {
+                animation: false,
+                backgroundColor: 'transparent',
+                tooltip: {
+                    trigger: 'axis',
+                    confine: true,
+                    backgroundColor: theme.card,
+                    borderColor: theme.line,
+                    textStyle: { color: theme.text, fontSize: 12 },
+                    axisPointer: { type: 'cross', link: [{ xAxisIndex: 'all' }] },
+                    formatter: formatTooltip,
+                },
+                axisPointer: { link: [{ xAxisIndex: 'all' }] },
+                grid: grids,
+                xAxis: xAxes,
+                yAxis: yAxes,
+                dataZoom: [
+                    {
+                        type: 'inside',
+                        xAxisIndex: allXIndices,
+                        filterMode: 'none',
+                    },
+                    {
+                        type: 'slider',
+                        xAxisIndex: allXIndices,
+                        filterMode: 'none',
+                        bottom: 8,
+                        height: 22,
+                        borderColor: theme.line,
+                        fillerColor: 'rgba(124, 58, 205, 0.22)',
+                        textStyle: { color: theme.label, fontSize: 10 },
+                    },
+                ],
+                series: seriesOpts,
+            },
+            true
+        );
+    }
+
+    async function loadGraphData(opts) {
+        const mySeq = ++fetchSeq;
+        graphMetaEl.textContent = I18N.loading;
+
+        const params = new URLSearchParams();
+        params.set('graph_type', typeSelect.value);
+        if (opts && opts.preset) {
+            params.set('period', opts.preset);
+        } else {
+            if (dateFromInput.value) params.set('date_from', dateFromInput.value);
+            if (dateToInput.value) params.set('date_to', dateToInput.value);
+            if (periodInput.value && periodInput.value !== 'custom') {
+                params.set('period', periodInput.value);
+            }
+        }
+
+        try {
+            const resp = await fetch('/api/graphs/data?' + params.toString(), {
+                headers: { Accept: 'application/json' },
+            });
+            if (!resp.ok) throw new Error('HTTP ' + resp.status);
+            const data = await resp.json();
+            if (mySeq !== fetchSeq) return;
+
+            currentData = data;
+            dateFromInput.value = data.date_from || '';
+            dateToInput.value = data.date_to || '';
+            periodInput.value = data.period || 'custom';
+            markPresets(periodInput.value);
+            syncUrl();
+
+            layoutToggle.hidden = Boolean(data.is_gas);
+            eventLegendEl.hidden = Boolean(data.is_gas) || (!data.vent_spans.length && !data.heat_spans.length);
+
+            if (data.timestamps && data.timestamps.length) {
+                const rangeLabel = fmtTsShort(data.timestamps[0]) + ' — ' + fmtTsShort(data.timestamps[data.timestamps.length - 1]);
+                graphMetaEl.textContent = data.rendered_points + ' ' + I18N.points + ' · ' + rangeLabel;
+            } else {
+                graphMetaEl.textContent = '0 ' + I18N.points;
+            }
+
+            if (visibleSeriesIds) {
+                const validIds = new Set((data.series || []).map((s) => s.id));
+                visibleSeriesIds = new Set([...visibleSeriesIds].filter((id) => validIds.has(id)));
+                if (!visibleSeriesIds.size) visibleSeriesIds = null;
+            }
+
+            renderSensorChips();
+            renderChart();
+        } catch (err) {
+            if (mySeq !== fetchSeq) return;
+            graphMetaEl.textContent = '';
+            setError(I18N.load_error);
+        }
+    }
+
+    typeSelect.addEventListener('change', () => {
+        visibleSeriesIds = null;
+        if (periodInput.value !== 'custom') {
+            periodInput.value = '';
+            loadGraphData({ preset: typeSelect.value.startsWith('gas') ? 'month' : '24h' });
+        } else {
+            loadGraphData();
+        }
     });
+
+    presetButtons.forEach((btn) => {
+        btn.addEventListener('click', () => {
+            const preset = btn.dataset.preset;
+            periodInput.value = preset;
+            markPresets(preset);
+            loadGraphData({ preset });
+        });
+    });
+
+    form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        periodInput.value = 'custom';
+        markPresets('custom');
+        loadGraphData();
+    });
+
+    resetFiltersBtn.addEventListener('click', () => {
+        const defPreset = typeSelect.value.startsWith('gas') ? 'month' : '24h';
+        visibleSeriesIds = null;
+        periodInput.value = defPreset;
+        markPresets(defPreset);
+        loadGraphData({ preset: defPreset });
+    });
+
+    layoutButtons.forEach((btn) => {
+        btn.addEventListener('click', () => {
+            currentLayout = btn.dataset.layout === 'combined' ? 'combined' : 'panels';
+            layoutButtons.forEach((b) => b.classList.toggle('active', b === btn));
+            renderChart();
+        });
+    });
+
+    resetZoomBtn.addEventListener('click', () => {
+        if (chart) {
+            chart.dispatchAction({ type: 'dataZoom', start: 0, end: 100 });
+        }
+    });
+
+    document.querySelectorAll('.theme-opt[data-theme-set]').forEach((btn) => {
+        btn.addEventListener('click', () => setTimeout(renderChart, 20));
+    });
+    if (window.matchMedia) {
+        window.matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => setTimeout(renderChart, 20));
+    }
+    window.addEventListener('resize', () => { if (chart) chart.resize(); });
+
+    document.addEventListener('DOMContentLoaded', () => {
+        loadGraphData({ preset: periodInput.value !== 'custom' ? periodInput.value : undefined });
+    });
+})();
 </script>
 {% endblock %}
+

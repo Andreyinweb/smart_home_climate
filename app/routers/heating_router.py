@@ -100,9 +100,22 @@ def _is_climate_display_sensor(sensor: Dict[str, Any], include_street: bool) -> 
     return sid >= 2 and role in _CLIMATE_ROLES
 
 
-def _select_main_temp_sensor_id(sensors: List[Dict[str, Any]]) -> Optional[int]:
-    """Select primary indoor temperature sensor id by role priority."""
-    indoor = [s for s in sensors if int(s["id"]) >= 2]
+def _select_main_temp_sensor_id(
+    sensors: List[Dict[str, Any]],
+    heating_row: Optional[Dict[str, Any]] = None,
+) -> Optional[int]:
+    """Select primary indoor temperature sensor id (heating_table.name_id_temp -> role fallback)."""
+    indoor = [s for s in sensors if int(s["id"]) >= 2 and s.get("role") != "street"]
+    indoor_ids = {int(s["id"]) for s in indoor}
+
+    if heating_row and heating_row.get("name_id_temp") is not None:
+        try:
+            cfg_temp_id = int(heating_row["name_id_temp"])
+            if cfg_temp_id in indoor_ids:
+                return cfg_temp_id
+        except (TypeError, ValueError):
+            pass
+
     chosen = (
         next((s for s in indoor if s.get("role") == "temperature"), None)
         or next((s for s in indoor if s.get("role") == "temperature_humidity"), None)
@@ -143,7 +156,9 @@ async def get_heating_page(
         )
 
     active_sensors = await _load_active_sensors()
-    main_temp_id = _select_main_temp_sensor_id(active_sensors)
+    main_temp_id = _select_main_temp_sensor_id(
+        active_sensors, heating_row=latest_heating_table
+    )
     now_temperature = (
         latest_sensor.get(f"temp_{main_temp_id}")
         if main_temp_id is not None
@@ -267,6 +282,7 @@ async def get_heating_page(
             sensors=active_sensors,
             row_id=heat_before.get("id"),
             cache=False,
+            heating_row=latest_heating_table,
         )
         before_humidity_difference = before_metrics.get("humidity_difference", 0.0)
 

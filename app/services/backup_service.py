@@ -1,10 +1,10 @@
 # app/services/backup_service.py
 
 import asyncio
+from datetime import datetime
 import logging
 from pathlib import Path
 import sqlite3
-from datetime import datetime
 from typing import Optional, Union
 
 from app.core.config import settings
@@ -15,10 +15,26 @@ _backup_lock: Optional[asyncio.Lock] = None
 
 
 def _get_backup_lock() -> asyncio.Lock:
+    """Return a lazily initialized asyncio lock guarding concurrent backup runs."""
     global _backup_lock
     if _backup_lock is None:
         _backup_lock = asyncio.Lock()
     return _backup_lock
+
+
+def _resolve_backup_path(dst_dir: Path, name: str, ext: str) -> Path:
+    """Build a unique backup file path using YYYYMMDD_HHMMSS timestamp."""
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    candidate = dst_dir / f"{name}_{timestamp}{ext}"
+    if not candidate.exists():
+        return candidate
+
+    counter = 1
+    while True:
+        numbered = dst_dir / f"{name}_{timestamp}_{counter}{ext}"
+        if not numbered.exists():
+            return numbered
+        counter += 1
 
 
 def create_backup(
@@ -28,26 +44,34 @@ def create_backup(
     max_daily_backups: Optional[int] = None,
 ) -> Optional[Path]:
     """
-    Создает горячую резервную копию SQLite через Online Backup API,
-    корректно обрабатывая WAL-журнал и гарантированно закрывая соединения.
+    Create a hot SQLite backup via the Online Backup API and rotate old backups.
+
+    Writes to a temporary file first and renames atomically after closing both
+    connections so incomplete backup files are never left in the backup directory.
     """
-    src_conn = None
-    dst_conn = None
+    src_conn: Optional[sqlite3.Connection] = None
+    dst_conn: Optional[sqlite3.Connection] = None
+    tmp_path: Optional[Path] = None
+
     try:
         src_path = Path(source_file) if source_file else settings.db_path
         dst_dir = Path(backup_dir) if backup_dir else settings.backup
 
         if not src_path.is_file():
-            raise FileNotFoundError(f"Файл БД не найден: {src_path}")
+            raise FileNotFoundError(f"Database file not found: {src_path}")
 
         dst_dir.mkdir(parents=True, exist_ok=True)
-
         name, ext = src_path.stem, src_path.suffix
 
-        # Проверка дневного лимита бэкапов по имени файла (шаблон: name_YYYYMMDD_*)
         if max_daily_backups is not None:
+            if max_daily_backups <= 0:
+                work_log.debug(
+                    f"Daily backup skipped (max_daily_backups={max_daily_backups})."
+                )
+                return None
+
             today_str = datetime.now().strftime("%Y%m%d")
-            prefix_today = f"{name}_{today_str}"
+            prefix_today = f"{name}_{today_str}_"
             today_backups = [
                 f
                 for f in dst_dir.iterdir()
@@ -57,61 +81,65 @@ def create_backup(
             ]
             if len(today_backups) >= max_daily_backups:
                 work_log.debug(
-                    f"Достигнут дневной лимит бэкапов ({len(today_backups)}/{max_daily_backups}). Бэкап пропущен."
+                    f"Daily backup limit reached ({len(today_backups)}/{max_daily_backups}). Backup skipped."
                 )
                 return None
 
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        backup_path = dst_dir / f"{name}_{timestamp}{ext}"
+        backup_path = _resolve_backup_path(dst_dir, name, ext)
+        tmp_path = dst_dir / f".{backup_path.name}.tmp"
 
-        # Открытие соединения с исходной БД в режиме чтения
-        src_conn = sqlite3.connect(f"file:{src_path}?mode=ro", uri=True)
-
-        # Принудительный сброс WAL-журнала в основной файл БД перед снятием копии
-        try:
-            src_conn.execute("PRAGMA wal_checkpoint(PASSIVE);")
-        except Exception as e:
-            work_log.warning(f"Не удалось выполнить wal_checkpoint: {e}")
-
-        # Открытие соединения с целевым файлом резервной копии
-        dst_conn = sqlite3.connect(backup_path)
+        # Online Backup API reads committed pages across both main DB and WAL safely.
+        src_conn = sqlite3.connect(src_path, timeout=10.0)
+        dst_conn = sqlite3.connect(tmp_path)
 
         with dst_conn:
             src_conn.backup(dst_conn)
 
-        # Ротация старых бэкапов
-        prefix = f"{name}_"
-        backups = sorted(
-            [
-                f
-                for f in dst_dir.iterdir()
-                if f.is_file() and f.name.startswith(prefix) and f.name.endswith(ext)
-            ],
-            key=lambda p: p.name,
-        )
+        dst_conn.close()
+        dst_conn = None
+        src_conn.close()
+        src_conn = None
 
-        if len(backups) > max_backups - 1:
-            for old_backup in backups[:-max_backups]:
-                old_backup.unlink()
-                work_log.info(f"Удалён старый бэкап: {old_backup.name}")
+        tmp_path.replace(backup_path)
+        tmp_path = None
 
-        work_log.info(f"Резервная копия успешно создана: {backup_path}")
+        if max_backups >= 1:
+            prefix = f"{name}_"
+            backups = sorted(
+                [
+                    f
+                    for f in dst_dir.iterdir()
+                    if f.is_file()
+                    and not f.name.startswith(".")
+                    and f.name.startswith(prefix)
+                    and f.name.endswith(ext)
+                ],
+                key=lambda p: p.name,
+            )
+
+            if len(backups) > max_backups:
+                for old_backup in backups[:-max_backups]:
+                    if old_backup != backup_path:
+                        old_backup.unlink(missing_ok=True)
+                        work_log.info(f"Removed old backup: {old_backup.name}")
+
+        work_log.info(f"Database backup created: {backup_path}")
         return backup_path
 
-    except Exception as e:
-        work_log.error(f"Ошибка при создании резервной копии: {e}")
+    except Exception as exc:
+        work_log.error(f"Failed to create database backup: {exc}")
         return None
 
     finally:
-        # Гарантированное закрытие подключений при любом исходе
-        if dst_conn:
+        for conn in (dst_conn, src_conn):
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+        if tmp_path is not None and tmp_path.exists():
             try:
-                dst_conn.close()
-            except Exception:
-                pass
-        if src_conn:
-            try:
-                src_conn.close()
+                tmp_path.unlink()
             except Exception:
                 pass
 
@@ -122,9 +150,10 @@ async def create_backup_async(
     max_backups: int = 100,
     max_daily_backups: Optional[int] = None,
 ) -> Optional[Path]:
+    """Run create_backup in a worker thread without overlapping concurrent runs."""
     lock = _get_backup_lock()
     if lock.locked():
-        work_log.debug("Асинхронное создание бэкапа уже выполняется. Запуск пропущен.")
+        work_log.debug("Backup is already running. Concurrent request skipped.")
         return None
 
     async with lock:
@@ -135,173 +164,4 @@ async def create_backup_async(
             max_backups,
             max_daily_backups,
         )
-
-
-# # app/services/backup_service.py
-
-# import asyncio
-# import logging
-# from pathlib import Path
-# import sqlite3
-# from datetime import datetime
-# from typing import Optional, Union
-
-# from app.core.config import settings
-
-# work_log = logging.getLogger("climat_app.backup_service")
-
-
-# def create_backup(
-#     source_file: Optional[Union[str, Path]] = None,
-#     backup_dir: Optional[Union[str, Path]] = None,
-#     max_backups: int = 100,
-# ) -> Optional[Path]:
-#     """
-#     Создает горячую резервную копию SQLite через Online Backup API,
-#     корректно обрабатывая WAL-журнал и гарантированно закрывая соединения.
-#     """
-#     src_conn = None
-#     dst_conn = None
-#     try:
-#         src_path = Path(source_file) if source_file else settings.db_path
-#         dst_dir = Path(backup_dir) if backup_dir else settings.backup
-
-#         if not src_path.is_file():
-#             raise FileNotFoundError(f"Файл БД не найден: {src_path}")
-
-#         dst_dir.mkdir(parents=True, exist_ok=True)
-
-#         name, ext = src_path.stem, src_path.suffix
-#         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-#         backup_path = dst_dir / f"{name}_{timestamp}{ext}"
-
-#         # Открытие соединения с исходной БД в режиме чтения
-#         src_conn = sqlite3.connect(f"file:{src_path}?mode=ro", uri=True)
-
-#         # Принудительный сброс WAL-журнала в основной файл БД перед снятием копии
-#         try:
-#             src_conn.execute("PRAGMA wal_checkpoint(PASSIVE);")
-#         except Exception as e:
-#             work_log.warning(f"Не удалось выполнить wal_checkpoint: {e}")
-
-#         # Открытие соединения с целевым файлом резервной копии
-#         dst_conn = sqlite3.connect(backup_path)
-
-#         with dst_conn:
-#             src_conn.backup(dst_conn)
-
-#         # Ротация старых бэкапов
-#         prefix = f"{name}_"
-#         backups = sorted(
-#             [f for f in dst_dir.iterdir() if f.is_file() and f.name.startswith(prefix) and f.name.endswith(ext)],
-#             key=lambda p: p.name,
-#         )
-
-#         if len(backups) > max_backups - 1:
-#             for old_backup in backups[:-max_backups]:
-#                 old_backup.unlink()
-#                 work_log.info(f"Удалён старый бэкап: {old_backup.name}")
-
-#         work_log.info(f"Резервная копия успешно создана: {backup_path}")
-#         return backup_path
-
-#     except Exception as e:
-#         work_log.error(f"Ошибка при создании резервной копии: {e}")
-#         return None
-
-#     finally:
-#         # Гарантированное закрытие подключений при любом исходе
-#         if dst_conn:
-#             try:
-#                 dst_conn.close()
-#             except Exception:
-#                 pass
-#         if src_conn:
-#             try:
-#                 src_conn.close()
-#             except Exception:
-#                 pass
-
-
-# async def create_backup_async(
-#     source_file: Optional[Union[str, Path]] = None,
-#     backup_dir: Optional[Union[str, Path]] = None,
-#     max_backups: int = 100,
-# ) -> Optional[Path]:
-#     return await asyncio.to_thread(create_backup, source_file, backup_dir, max_backups)
-
-
-# # # app/services/backup_service.py
-
-# # import asyncio
-# # import logging
-# # from pathlib import Path
-# # import sqlite3
-# # from datetime import datetime
-# # from typing import Optional, Union
-
-# # from app.core.config import settings
-
-# # work_log = logging.getLogger("climat_app.backup_service")
-
-
-# # def create_backup(
-# #     source_file: Optional[Union[str, Path]] = None,
-# #     backup_dir: Optional[Union[str, Path]] = None,
-# #     max_backups: int = 100,
-# # ) -> Optional[Path]:
-# #     """
-# #     Создает горячую резервную копию SQLite через Online Backup API,
-# #     корректно обрабатывая WAL-журнал и блокировки записи.
-# #     """
-# #     try:
-# #         src_path = Path(source_file) if source_file else settings.db_path
-# #         dst_dir = Path(backup_dir) if backup_dir else settings.backup
-
-# #         if not src_path.is_file():
-# #             raise FileNotFoundError(f"Файл БД не найден: {src_path}")
-
-# #         dst_dir.mkdir(parents=True, exist_ok=True)
-
-# #         filename = src_path.name
-# #         name, ext = src_path.stem, src_path.suffix
-
-# #         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-# #         backup_path = dst_dir / f"{name}_{timestamp}{ext}"
-
-# #         # Горячее копирование SQLite (безопасно при параллельной записи)
-# #         src_conn = sqlite3.connect(f"file:{src_path}?mode=ro", uri=True)
-# #         dst_conn = sqlite3.connect(backup_path)
-
-# #         with dst_conn:
-# #             src_conn.backup(dst_conn)
-
-# #         dst_conn.close()
-# #         src_conn.close()
-
-# #         # Ротация старых бэкапов
-# #         prefix = f"{name}_"
-# #         backups = sorted(
-# #             [f for f in dst_dir.iterdir() if f.is_file() and f.name.startswith(prefix) and f.name.endswith(ext)],
-# #             key=lambda p: p.name,
-# #         )
-
-# #         if len(backups) > max_backups - 1:
-# #             for old_backup in backups[:-max_backups]:
-# #                 old_backup.unlink()
-# #                 work_log.info(f"Удалён старый бэкап: {old_backup.name}")
-
-# #         work_log.info(f"Резервная копия успешно создана: {backup_path}")
-# #         return backup_path
-
-# #     except Exception as e:
-# #         work_log.error(f"Ошибка при создании резервной копии: {e}")
-# #         return None
-
-
-# # async def create_backup_async(
-# #     source_file: Optional[Union[str, Path]] = None,
-# #     backup_dir: Optional[Union[str, Path]] = None,
-# #     max_backups: int = 100,
-# # ) -> Optional[Path]:
-# #     return await asyncio.to_thread(create_backup, source_file, backup_dir, max_backups)
+    

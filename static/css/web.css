@@ -329,3 +329,27 @@ body.menu-open .drawer{display:block}
 @media (prefers-reduced-motion:no-preference){
   .floor{transition:background .2s,border-color .2s}
 }
+
+/* Добавьте/обновите секцию /* Graphs */ в конце static/css/web.css (после строк .graph-img) */
+
+/* Graphs */
+.field.wide{grid-column:1 / -1}
+.btn-ghost{background:var(--idle-bg);color:var(--accent-soft)}
+.graph-img{display:block;width:100%;height:auto;border-radius:.5rem}
+.graph-presets{display:grid;grid-template-columns:repeat(4,1fr);gap:.3125rem}
+.graph-toolbar{display:flex;align-items:center;justify-content:space-between;gap:.375rem;flex-wrap:wrap}
+.graph-mode-group{display:flex;gap:.25rem}
+.graph-chips{display:flex;flex-wrap:wrap;gap:.25rem}
+.graph-chip{display:inline-flex;align-items:center;justify-content:center;gap:.3125rem;
+  border:1px solid var(--line);border-radius:.5rem;padding:.3125rem .5625rem;
+  background:var(--inner);color:var(--label);font:inherit;font-size:.75rem;font-weight:500;cursor:pointer}
+.graph-chip.active{background:var(--accent);border-color:var(--accent);color:#fff}
+.graph-chip-dot{width:.5rem;height:.5rem;border-radius:50%;flex-shrink:0}
+.graph-chip-val{opacity:.88;font-variant-numeric:tabular-nums}
+.graph-legend{display:flex;flex-wrap:wrap;gap:.75rem;font-size:.6875rem;color:var(--label)}
+.graph-legend-item{display:inline-flex;align-items:center;gap:.3125rem}
+.graph-dot-vent,.graph-dot-heat{width:.625rem;height:.625rem;border-radius:.1875rem;display:inline-block}
+.graph-dot-vent{background:rgba(52,152,219,.45);border:1px solid #3498db}
+.graph-dot-heat{background:rgba(230,126,34,.45);border:1px solid #e67e22}
+.graph-canvas{width:100%;min-height:20rem}
+

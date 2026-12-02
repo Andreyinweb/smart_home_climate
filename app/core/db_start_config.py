@@ -2,7 +2,7 @@
 
 from datetime import datetime, timedelta
 import logging
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from app.core.config import settings
 from app.core.db_settings import sync_street_sensor_name
@@ -17,6 +17,88 @@ DAY_INDEX = {name: idx for idx, name in enumerate(DAY_ABBR)}
 
 def _now_str() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+async def _load_enabled_indoor_sensors(log_to_api: bool = False) -> List[Dict[str, Any]]:
+    """Load enabled indoor sensors (id >= 2, excluding street) sorted by (sort_order, id)."""
+    sensors = await crud.get(
+        "name_sensor",
+        where={"enabled": 1},
+        order_col="sort_order",
+        order_asc=True,
+        log_to_api=log_to_api,
+    )
+    sensors.sort(key=lambda r: (int(r.get("sort_order", 0) or 0), int(r["id"])))
+    return [
+        s for s in sensors if int(s["id"]) >= 2 and s.get("role") != "street"
+    ]
+
+
+async def _resolve_default_temp_sensor_id(log_to_api: bool = False) -> Optional[int]:
+    """Resolve primary indoor temperature sensor id from name_sensor."""
+    indoor = await _load_enabled_indoor_sensors(log_to_api=log_to_api)
+    chosen = (
+        next((s for s in indoor if s.get("role") == "temperature"), None)
+        or next((s for s in indoor if s.get("role") == "temperature_humidity"), None)
+        or next((s for s in indoor if int(s["id"]) == 2), None)
+        or (indoor[0] if indoor else None)
+    )
+    return int(chosen["id"]) if chosen else None
+
+
+async def _resolve_default_humi_sensor_id(
+    fallback_temp_id: Optional[int] = None,
+    log_to_api: bool = False,
+) -> Optional[int]:
+    """Resolve primary indoor humidity sensor id from name_sensor."""
+    indoor = await _load_enabled_indoor_sensors(log_to_api=log_to_api)
+    chosen = (
+        next((s for s in indoor if s.get("role") == "humidity"), None)
+        or next((s for s in indoor if s.get("role") == "temperature_humidity"), None)
+    )
+    if chosen is not None:
+        return int(chosen["id"])
+    if fallback_temp_id is not None and any(
+        int(s["id"]) == fallback_temp_id for s in indoor
+    ):
+        return fallback_temp_id
+    fallback = next((s for s in indoor if int(s["id"]) == 2), None) or (
+        indoor[0] if indoor else None
+    )
+    return int(fallback["id"]) if fallback else None
+
+
+async def _resolve_active_sensor_ids(
+    log_to_api: bool = False,
+) -> Tuple[Optional[int], Optional[int]]:
+    """
+    Resolve active (name_id_temp, name_id_humi) from heating_table (id=1),
+    falling back to enabled indoor sensor roles when missing or disabled.
+    """
+    indoor = await _load_enabled_indoor_sensors(log_to_api=log_to_api)
+    valid_ids = {int(s["id"]) for s in indoor}
+
+    heating_rows = await crud.get("heating_table", pk=1, log_to_api=log_to_api)
+    heat_row = heating_rows[0] if heating_rows else {}
+
+    raw_t = heat_row.get("name_id_temp")
+    raw_h = heat_row.get("name_id_humi")
+    cur_t = int(raw_t) if raw_t is not None else None
+    cur_h = int(raw_h) if raw_h is not None else None
+
+    temp_id = (
+        cur_t
+        if cur_t in valid_ids
+        else await _resolve_default_temp_sensor_id(log_to_api=log_to_api)
+    )
+    humi_id = (
+        cur_h
+        if cur_h in valid_ids
+        else await _resolve_default_humi_sensor_id(
+            fallback_temp_id=temp_id, log_to_api=log_to_api
+        )
+    )
+    return temp_id, humi_id
 
 
 async def _init_row_if_missing(
@@ -103,12 +185,30 @@ async def init_settings_table(log_to_api: bool = False) -> None:
 
 
 async def init_programmer_const_table(log_to_api: bool = False) -> None:
-    """Seed programmer_const (id=1) from config if missing."""
+    """Seed programmer_const (id=1) from config if missing and ensure name_id is set."""
+    temp_id, _ = await _resolve_active_sensor_ids(log_to_api=log_to_api)
+    rows = await crud.get("programmer_const", pk=1, log_to_api=log_to_api)
+    if rows:
+        if rows[0].get("name_id") is None and temp_id is not None:
+            await crud.update(
+                "programmer_const",
+                [{"id": 1, "name_id": temp_id, "updated_at": _now_str()}],
+                pk_col="id",
+                log_to_api=log_to_api,
+            )
+            work_log.info(
+                f"[DB Init] Backfilled name_id={temp_id} in 'programmer_const' (id=1)."
+            )
+        else:
+            work_log.info("[DB Init] Table 'programmer_const' already has row id=1.")
+        return
+
     half = settings.hysteresis_temperature / 2
     await _init_row_if_missing(
         "programmer_const",
         {
             "id": 1,
+            "name_id": temp_id,
             "const_min": round(settings.target_temperature - half, 1),
             "const_max": round(settings.target_temperature + half, 1),
             "updated_at": _now_str(),
@@ -118,11 +218,31 @@ async def init_programmer_const_table(log_to_api: bool = False) -> None:
 
 
 async def init_programmer_temporarily_table(log_to_api: bool = False) -> None:
-    """Seed programmer_temporarily (id=1) from config if missing."""
+    """Seed programmer_temporarily (id=1) from config if missing and ensure name_id is set."""
+    temp_id, _ = await _resolve_active_sensor_ids(log_to_api=log_to_api)
+    rows = await crud.get("programmer_temporarily", pk=1, log_to_api=log_to_api)
+    if rows:
+        if rows[0].get("name_id") is None and temp_id is not None:
+            await crud.update(
+                "programmer_temporarily",
+                [{"id": 1, "name_id": temp_id, "updated_at": _now_str()}],
+                pk_col="id",
+                log_to_api=log_to_api,
+            )
+            work_log.info(
+                f"[DB Init] Backfilled name_id={temp_id} in 'programmer_temporarily' (id=1)."
+            )
+        else:
+            work_log.info(
+                "[DB Init] Table 'programmer_temporarily' already has row id=1."
+            )
+        return
+
     await _init_row_if_missing(
         "programmer_temporarily",
         {
             "id": 1,
+            "name_id": temp_id,
             "temporarily": settings.target_temperature,
             "updated_at": _now_str(),
         },
@@ -131,11 +251,31 @@ async def init_programmer_temporarily_table(log_to_api: bool = False) -> None:
 
 
 async def init_programmer_humidity_const_table(log_to_api: bool = False) -> None:
-    """Seed programmer_humidity_const (id=1) from config if missing."""
+    """Seed programmer_humidity_const (id=1) from config if missing and ensure name_id is set."""
+    _, humi_id = await _resolve_active_sensor_ids(log_to_api=log_to_api)
+    rows = await crud.get("programmer_humidity_const", pk=1, log_to_api=log_to_api)
+    if rows:
+        if rows[0].get("name_id") is None and humi_id is not None:
+            await crud.update(
+                "programmer_humidity_const",
+                [{"id": 1, "name_id": humi_id, "updated_at": _now_str()}],
+                pk_col="id",
+                log_to_api=log_to_api,
+            )
+            work_log.info(
+                f"[DB Init] Backfilled name_id={humi_id} in 'programmer_humidity_const' (id=1)."
+            )
+        else:
+            work_log.info(
+                "[DB Init] Table 'programmer_humidity_const' already has row id=1."
+            )
+        return
+
     await _init_row_if_missing(
         "programmer_humidity_const",
         {
             "id": 1,
+            "name_id": humi_id,
             "humidity_min": settings.minimum_humidity,
             "humidity_max": settings.dangerous_humidity,
             "updated_at": _now_str(),
@@ -146,12 +286,22 @@ async def init_programmer_humidity_const_table(log_to_api: bool = False) -> None
 
 async def init_heating_table(log_to_api: bool = False) -> None:
     """
-    Ensure heating_table (id=1) exists and default humidity/week_mode fields are populated.
+    Ensure heating_table (id=1) exists and active sensor pointers,
+    temperature/humidity thresholds, and week_mode are populated.
     """
     half = settings.hysteresis_temperature / 2
     now_str = _now_str()
+    indoor = await _load_enabled_indoor_sensors(log_to_api=log_to_api)
+    valid_ids = {int(s["id"]) for s in indoor}
+    default_temp_id = await _resolve_default_temp_sensor_id(log_to_api=log_to_api)
+    default_humi_id = await _resolve_default_humi_sensor_id(
+        fallback_temp_id=default_temp_id, log_to_api=log_to_api
+    )
+
     default_data = {
         "id": 1,
+        "name_id_temp": default_temp_id,
+        "name_id_humi": default_humi_id,
         "temperature_start": round(settings.target_temperature - half, 1),
         "temperature_stop": round(settings.target_temperature + half, 1),
         "status_heating": False,
@@ -168,6 +318,8 @@ async def init_heating_table(log_to_api: bool = False) -> None:
 
     data = dict(rows[0])
     fill_keys = (
+        "name_id_temp",
+        "name_id_humi",
         "temperature_start",
         "temperature_stop",
         "status_heating",
@@ -176,6 +328,22 @@ async def init_heating_table(log_to_api: bool = False) -> None:
         "humidity_max",
     )
     missing = [k for k in fill_keys if data.get(k) is None]
+
+    if (
+        data.get("name_id_temp") is not None
+        and int(data["name_id_temp"]) not in valid_ids
+        and default_temp_id is not None
+        and "name_id_temp" not in missing
+    ):
+        missing.append("name_id_temp")
+    if (
+        data.get("name_id_humi") is not None
+        and int(data["name_id_humi"]) not in valid_ids
+        and default_humi_id is not None
+        and "name_id_humi" not in missing
+    ):
+        missing.append("name_id_humi")
+
     if not missing:
         work_log.info("[DB Init] Table 'heating_table' already initialized (id=1).")
         return
@@ -322,7 +490,6 @@ def _build_default_week_schedule(
         for item in sorted_schedule
     ]
 
-    # Use the first and last daily intervals as defaults for other week modes.
     two_elements = [sorted_schedule[0], sorted_schedule[-1]]
     next_row_id = sorted_schedule[-1]["id"]
 
@@ -349,26 +516,6 @@ def _build_default_week_schedule(
     return records
 
 
-async def _resolve_default_temp_sensor_id(log_to_api: bool = False) -> Optional[int]:
-    """Resolve primary indoor temperature sensor id from name_sensor."""
-    sensors = await crud.get(
-        "name_sensor",
-        where={"enabled": 1},
-        order_col="sort_order",
-        order_asc=True,
-        log_to_api=log_to_api,
-    )
-    sensors.sort(key=lambda r: (int(r.get("sort_order", 0) or 0), int(r["id"])))
-    indoor = [s for s in sensors if int(s["id"]) >= 2]
-    chosen = (
-        next((s for s in indoor if s.get("role") == "temperature"), None)
-        or next((s for s in indoor if s.get("role") == "temperature_humidity"), None)
-        or next((s for s in indoor if int(s["id"]) == 2), None)
-        or (indoor[0] if indoor else None)
-    )
-    return int(chosen["id"]) if chosen else None
-
-
 async def init_programmer_week_table(log_to_api: bool = False) -> None:
     """
     Initialize programmer_week (starting at id=1 without a system row, with prelinked next_id)
@@ -378,6 +525,8 @@ async def init_programmer_week_table(log_to_api: bool = False) -> None:
     now_str = now.strftime("%Y-%m-%d %H:%M:%S")
     all_success = True
 
+    main_sensor_id, _ = await _resolve_active_sensor_ids(log_to_api=log_to_api)
+
     schedule_rows = await crud.get(
         "programmer_week", start=1, order_col="id", order_asc=True, log_to_api=log_to_api
     )
@@ -386,7 +535,6 @@ async def init_programmer_week_table(log_to_api: bool = False) -> None:
         work_log.info(
             "[DB Init] Table 'programmer_week' is empty. Seeding default schedule starting at id=1..."
         )
-        main_sensor_id = await _resolve_default_temp_sensor_id(log_to_api=log_to_api)
         schedule_rows = _build_default_week_schedule(now_str, name_id=main_sensor_id)
         all_success = (
             await crud.upsert(
@@ -399,6 +547,41 @@ async def init_programmer_week_table(log_to_api: bool = False) -> None:
             "[DB Init] Table 'programmer_week' already contains schedule rows. Checking links and active interval..."
         )
         schedule_rows = [dict(r) for r in schedule_rows]
+        if main_sensor_id is not None:
+            missing_name = [
+                {
+                    "id": r["id"],
+                    "name_id": main_sensor_id,
+                    "updated_at": now_str,
+                }
+                for r in schedule_rows
+                if r.get("name_id") is None
+            ]
+            if missing_name:
+                await crud.update(
+                    "programmer_week", missing_name, pk_col="id", log_to_api=log_to_api
+                )
+                for r in schedule_rows:
+                    if r.get("name_id") is None:
+                        r["name_id"] = main_sensor_id
+
+            sensor_rows = [
+                r for r in schedule_rows if r.get("name_id") == main_sensor_id
+            ]
+            if not sensor_rows:
+                next_start_id = max(int(r["id"]) for r in schedule_rows) + 1
+                new_rows = _build_default_week_schedule(
+                    now_str, name_id=main_sensor_id
+                )
+                for offset, nr in enumerate(new_rows):
+                    nr["id"] = next_start_id + offset
+                _assign_week_next_ids(new_rows)
+                await crud.upsert(
+                    "programmer_week", new_rows, pk_col="id", log_to_api=log_to_api
+                )
+                sensor_rows = new_rows
+            schedule_rows = sensor_rows
+
         changed_links = _assign_week_next_ids(schedule_rows)
         if changed_links:
             for r in changed_links:
@@ -442,9 +625,10 @@ async def init_db_start_data() -> None:
     """Single entry point to verify and seed startup data across all DB tables."""
     work_log.info("[DB Init] Starting database startup initialization...")
     await init_settings_table()
+    await init_heating_table()
     await init_programmer_const_table()
     await init_programmer_temporarily_table()
     await init_programmer_humidity_const_table()
-    await init_heating_table()
     await init_programmer_week_table()
     work_log.info("[DB Init] Database startup initialization completed.")
+    

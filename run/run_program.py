@@ -322,6 +322,12 @@ GAS_TABLE = [
     # Gas consumption per day in the last interval, m3/day.
     # Витрата газу за добу в останньому інтервалі, м3/добу.
     "gas_interval_day REAL",
+    # Difference between the indoor and outdoor temperature in the last interval, °C.
+    # Різниця температур у приміщенні та надворі в останньому інтервалі, °C.
+    "delta_T_interval REAL",
+    # Gas coefficient in the last interval.
+    # Коефіцієнт газу в останньому інтервалі.
+    "interval_coefficient_gas REAL",
     # Gas used for hot water per month, m3.
     # Витрата газу на гарячу воду за місяць, м3.
     "hot_water_per_month REAL",
