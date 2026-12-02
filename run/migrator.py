@@ -272,6 +272,34 @@ SENSOR_COLUMN_TYPES: Dict[str, str] = {
 _TS_IN_NAME = re.compile(r"_(\d{8})_(\d{6})$")
 
 
+# ==================== BEGIN LEGACY 3.x -> 4.0 MIGRATION CHECK ====================
+# Временная проверка имени файла резервной копии для старых БД (< 4.x или без числа в начале).
+# Чтобы в дальнейшем полностью убрать поддержку 3.x:
+#   1) удалите этот блок (от BEGIN до END),
+#   2) удалите блок LEGACY 3.x -> 4.0 MIGRATION SWITCH внутри main(),
+#   3) удалите файл run/migrator_3_to_4.py.
+_LEGACY_LEADING_INT = re.compile(r"^(\d+)")
+
+
+def is_legacy_v3_filename(filename: str) -> bool:
+    """True, если имя файла начинается не с числа или первое число меньше 4."""
+    match = _LEGACY_LEADING_INT.match(filename)
+    if not match:
+        return True
+    return int(match.group(1)) < 4
+
+
+def _load_legacy_v3_migrator():
+    """Импортирует автономный мигратор 3.x -> 4.0 (run/migrator_3_to_4.py)."""
+    try:
+        import migrator_3_to_4
+        return migrator_3_to_4
+    except ImportError:
+        from run import migrator_3_to_4
+        return migrator_3_to_4
+# ===================== END LEGACY 3.x -> 4.0 MIGRATION CHECK =====================
+
+
 ################################## Functions / Функції ##################################
 
 
@@ -1025,6 +1053,25 @@ def main(
         return
 
     print(t("backups_found", count=len(backup_files)))
+
+    # ==================== BEGIN LEGACY 3.x -> 4.0 MIGRATION SWITCH ====================
+    # Переключение на run/migrator_3_to_4.py для файлов, начинающихся с числа < 4 или не с числа.
+    # Для последующего удаления поддержки 3.x удалите этот блок, проверку выше и run/migrator_3_to_4.py.
+    legacy_files = [p for p in backup_files if is_legacy_v3_filename(p.name)]
+    if legacy_files:
+        modern_files = [p for p in backup_files if not is_legacy_v3_filename(p.name)]
+        legacy_migrator = _load_legacy_v3_migrator()
+        if modern_files:
+            with open_db(target_db_path) as target_conn:
+                copy_latest_config_tables(target_conn, modern_files, copy_tables)
+        legacy_migrator.migrate_v3_files(
+            target_db_path=target_db_path,
+            backup_files=legacy_files,
+        )
+        backup_files = modern_files
+        if not backup_files:
+            return
+    # ===================== END LEGACY 3.x -> 4.0 MIGRATION SWITCH =====================
 
     try:
         with open_db(target_db_path) as target_conn:
