@@ -33,8 +33,8 @@ except ImportError:
 # ==============================================================================
 
 # MAC-адреса и параметры физических датчиков для заполнения таблицы name_sensor (4.0.0).
-BASEMENT_MAC: str = ""  # Подвал ; комната: Синяя; крыло: 3 ; высота: 1.7
-FLOOR_MAC: str = ""     # Пол ; комната: Синяя; крыло: 3 ; высота: 0.1
+BASEMENT_MAC: str = "A4:C1:38:51:C3:0D"  # Подвал ; комната: Синяя; крыло: 3 ; высота: 1.7
+FLOOR_MAC: str = "A4:C1:38:53:82:0F"     # Пол ; комната: Синяя; крыло: 3 ; высота: 0.1
 
 # Названия уличного датчика (#1) по языку APP_LANGUAGE.
 STREET_SENSOR_NAMES: Dict[str, str] = {
@@ -104,16 +104,7 @@ DEFAULT_SENSOR_LINKS: List[Dict[str, Any]] = [
         "temp_gradient_per_m": 0.0,
         "ah_ratio": 1.0,
         "priority": 1,
-    },
-    {
-        "target_sensor_id": 2,
-        "source_sensor_id": 1,
-        "link_type": "fallback",
-        "temp_offset": 0.0,
-        "temp_gradient_per_m": 0.0,
-        "ah_ratio": 1.0,
-        "priority": 2,
-    },
+    }
 ]
 
 # ID датчика помещения по умолчанию в 4.0.0 (в 3.0.0 отопление/влажность опирались на basement = #2).

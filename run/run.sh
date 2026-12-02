@@ -1414,18 +1414,13 @@ note "RUN migrator.py"
 echo "################################----------- migrator.py #############################"
 "$PY" run/migrator.py
 
-# Option -calc: calculation and exit without starting main.py
-# Параметр -calc: розрахунок і вихід без запуску main.py
+# Option -calc: calculation, then continue to main.py (no exit)
+# Параметр -calc: розрахунок, потім продовження до main.py (без виходу)
 if [ "$MODE_CALC" = true ]; then
     note "RUN initial_calculations.py"
     echo "################################----------- initial_calculations.py #############################"
     PYTHONPATH="$DIR_PATH${PYTHONPATH:+:$PYTHONPATH}" "$PY" "$CALC_FILE"
     note "initial_calculations.py finished"
-    trap - ERR
-    exec 1>&3 2>&4 3>&- 4>&- 5<&-
-    msg calc_done
-    printf '%s\n' "$REPLY"
-    exit 0
 fi
 
 note "RUN main.py"
