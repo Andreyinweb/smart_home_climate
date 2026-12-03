@@ -6,33 +6,45 @@
 # Запуск з кореня проєкту:  bash run/run.sh [-new | -calc]
 #   (no options)  normal start
 #   (без параметрів)  звичайний запуск
-#   -new            full reset to base settings: .env, database, backup files, logs and the usbrelay
-#   -new            загальне скидання до базових налаштувань: .env, база даних, backup-файли, журнали та заглушка
-#                   stub are moved to the archive backup/reset_<time>, then the start is as from scratch.
-#                   usbrelay переносяться в архів backup/reset_<час>, після чого старт як з нуля.
+#   -new            full reset to base settings: .env, database, backup files and logs are moved
+#   -new            загальне скидання до базових налаштувань: .env, база даних, backup-файли та журнали
+#                   to the archive backup/reset_<time>, then the start is as from scratch.
+#                   переносяться в архів backup/reset_<час>, після чого старт як з нуля.
 #                   The virtual environment is not touched. A terminal and typing the word NEW are required.
 #                   Віртуальне середовище не чіпається. Потрібні термінал і введення слова NEW.
-#   -calc           after preparation and migration run run/initial_calculations.py and exit (main.py is not started)
-#   -calc           після підготовки та міграції виконати run/initial_calculations.py і вийти (main.py не запускається)
+#   -calc           after preparation and migration run run/initial_calculations.py, then main.py starts as usual
+#   -calc           після підготовки та міграції виконати run/initial_calculations.py, потім main.py запускається як зазвичай
 #
 # Value of each variable: environment -> .env -> run/env.txt -> default value.
 # Значення кожної змінної: оточення → .env → run/env.txt → значення за замовчуванням.
 # Only variables from run/env.txt BEFORE the separator line "##########..." are required (currently only VERSION).
 # Обовʼязкові лише змінні з run/env.txt ДО рядка-роздільника «##########…» (зараз лише VERSION).
 #
-# Automatic mode (server): the environment variable RUN_AUTO=true is set (for example in a systemd unit file).
-# Автоматичний режим (сервер): задано змінну оточення RUN_AUTO=true (наприклад, в unit-файлі systemd).
-#   All questions are answered "yes", an existing .env is not touched, python/pip are not installed (stop instead).
-#   Усі питання отримують «так», наявний .env не чіпається, python/pip не встановлюються (замість цього зупинка).
-#   AUTO is also enabled when there is NO terminal at all and VERSION is already set in the environment
-#   (server started by systemd/cron without RUN_AUTO): nobody could answer the questions anyway.
-# Normal mode (development): every action only with consent in the terminal. No terminal means "no".
-# Звичайний режим (розробка): будь-яка дія лише зі згоди в терміналі. Немає терміналу — «ні».
+# Automatic mode (server): RUN_AUTO=true is set (the launcher does it) OR there is no terminal at all
+# Автоматичний режим (сервер): задано RUN_AUTO=true (його ставить лаунчер) АБО терміналу немає взагалі
+#   (the option -new is an exception: it always needs a terminal).
+#   (параметр -new — виняток: йому завжди потрібен термінал).
+#   All questions are answered "yes", python/pip are not installed (stop instead).
+#   Усі питання отримують «так», python/pip не встановлюються (замість цього зупинка).
+#   If the configuration comes from the environment (the launcher loads it from a file in /etc):
+#   Якщо конфігурація приходить з оточення (лаунчер завантажує її з файлу в /etc):
+#     - every optional variable must be set (APP_LANGUAGE may be empty), otherwise stop;
+#     - кожна необовʼязкова змінна має бути задана (APP_LANGUAGE може бути порожньою), інакше зупинка;
+#     - .env is not created or changed, run/env.txt is not cleared;
+#     - .env не створюється і не змінюється, run/env.txt не очищається;
+#     - wrong PROJECT_DIR or SITE_WEATHER stop the start instead of a silent fix.
+#     - хибні PROJECT_DIR або SITE_WEATHER зупиняють старт замість тихого виправлення.
+#   Configuration errors end with exit code 78 (EXIT_CONFIG): the launcher does not repeat the start after it.
+#   Помилки налаштувань завершуються кодом 78 (EXIT_CONFIG): лаунчер після нього не повторює запуск.
+# Normal mode (development): every action only with consent in the terminal.
+# Звичайний режим (розробка): будь-яка дія лише зі згоди в терміналі.
 #
 # First start (no .env and no project variables in the environment): the list of actions is shown
 # Перший старт (немає .env і немає змінних проєкту в оточенні): показується список дій
 #   and one question is asked for the whole list. On "no" nothing is created.
 #   і ставиться одне питання на весь список. При «ні» нічого не створюється.
+#   In automatic mode the answer is "yes": .env is created with defaults (APP_ENV=DEVELOPMENT).
+#   В автоматичному режимі відповідь «так»: .env створюється зі значеннями за замовчуванням (APP_ENV=DEVELOPMENT).
 #
 # Terminal message language: APP_LANGUAGE (environment, .env, env.txt), otherwise the system language, otherwise English.
 # Мова повідомлень у терміналі: APP_LANGUAGE (оточення, .env, env.txt), інакше мова системи, інакше англійська.
@@ -48,22 +60,12 @@
 # so that the data does not end up in git.
 # щоб дані не потрапили в git.
 #
-# usbrelay relay (/usr/local/bin/usbrelay):
-# Реле usbrelay (/usr/local/bin/usbrelay):
-#   The stub run/stub.txt is installed only in normal mode and only with APP_ENV=DEVELOPMENT.
-#   Заглушка run/stub.txt ставиться лише у звичайному режимі і лише при APP_ENV=DEVELOPMENT.
-#   In AUTO mode or with any other APP_ENV our stub is removed (a file without the marker is not touched).
-#   У режимі AUTO або при будь-якому іншому APP_ENV наша заглушка видаляється (файл без маркера не чіпається).
-#   APP_ENV default: DEVELOPMENT in normal mode, STAGING in AUTO mode.
-#   APP_ENV за замовчуванням: DEVELOPMENT у звичайному режимі, STAGING у режимі AUTO.
-#   If APP_ENV=DEVELOPMENT but the real usbrelay (not the stub) is at that path,
-#   Якщо при APP_ENV=DEVELOPMENT за цією адресою лежить справжній usbrelay (не заглушка),
-#   APP_ENV is replaced with STAGING (in .env too) with a warning in the journal.
-#   APP_ENV замінюється на STAGING (у .env теж) з попередженням у журналі.
-#   If APP_ENV=DEVELOPMENT is the default (first start), the stub is not installed over a real relay,
-#   Якщо APP_ENV=DEVELOPMENT узято за замовчуванням (перший запуск), заглушка при справжньому реле не ставиться,
-#   and the replacement with STAGING happens on the next start.
-#   а заміна на STAGING відбудеться при наступному запуску.
+# APP_ENV (DEVELOPMENT, STAGING, PRODUCTION): default is DEVELOPMENT.
+# APP_ENV (DEVELOPMENT, STAGING, PRODUCTION): за замовчуванням DEVELOPMENT.
+#   run.sh does not touch the usbrelay relay: the application itself decides by APP_ENV
+#   run.sh реле usbrelay не чіпає: застосунок сам вирішує за APP_ENV,
+#   whether to use the real relay or to emulate it. With DEVELOPMENT a warning is written to the journal.
+#   використовувати справжнє реле чи імітувати його. При DEVELOPMENT у журнал пишеться попередження.
 
 set -Eeo pipefail
 
@@ -79,14 +81,10 @@ SEP_LINE='########################## Optional variables / Необовʼязко
 RE_SEP='^[[:space:]]*#{10,}'
 RE_VER='^[0-9]+(\.[0-9]+)*$'
 
-# usbrelay stub
-# Заглушка usbrelay
-RELAY_BIN="/usr/local/bin/usbrelay"
-STUB_SRC="$DIR_PATH/run/stub.txt"
-STUB_MARK="usbrelay_mock_state"             # marker line: present in stub.txt, identifies our stub / рядок-маркер: є в stub.txt, за ним впізнаємо свою заглушку
-STUB_STATE="/tmp/usbrelay_mock_state.json"  # stub state file (see stub.txt) / файл стану заглушки (див. stub.txt)
-APP_ENV_DEFAULTED=false
-APP_ENV_DOWNGRADED=false
+# Exit code of configuration errors: the launcher does not repeat the start after it
+# Код виходу при помилках налаштувань: лаунчер після нього не повторює запуск
+EXIT_CONFIG=78
+ENV_CONFIG=false     # true: values came from the environment (see detect_env_config) / true: значення прийшли з оточення
 
 AUTO=false
 case "${RUN_AUTO:-}" in
@@ -133,7 +131,6 @@ lang_en() {
     M[first_env]='File .env (values are taken from run/env.txt, then run/env.txt is cleared)'
     M[first_logs]='Logs: %s'
     M[first_db]='Database: %s, backups folder: %s'
-    M[first_stub]='usbrelay stub in %s (APP_ENV=DEVELOPMENT, sudo)'
     M[first_ask]='Perform all of the above?'
     M[first_declined]='Cancelled. Nothing was created.'
     M[q_mkdir]='Create folder %s?'
@@ -141,13 +138,13 @@ lang_en() {
     M[q_pkg]="Install package '%s'?"
     M[q_python]='Install %s?'
     M[q_venv]='Create virtual environment %s?'
-    M[q_stub]='APP_ENV=DEVELOPMENT: install the usbrelay stub to %s (sudo)?'
     M[q_envcreate]='File .env not found. Create it?'
     M[q_envrewrite]='.env lacks variables or values were corrected. Rewrite .env from the template (unknown variables will be removed)?'
     M[q_project_dir]="PROJECT_DIR='%s' but the project is in '%s'. Replace paths (%s) with defaults?"
     M[q_site]="SITE_WEATHER='%s' is unknown. Replace with MET_NO?"
     M[d_project_dir]="Paths point to another project ('%s'). Fix PROJECT_DIR or the paths."
     M[d_site]="Unknown SITE_WEATHER='%s' (allowed: OPENWEATHERMAP, TOMORROW, OPEN_METEO, MET_NO)."
+    M[d_cfg_missing]='The configuration comes from the environment, but these variables are not set: %s'
     M[d_env_write]='Could not write %s'
     M[d_log]='Could not open the log %s'
     M[d_dir]='Folder %s was not created'
@@ -158,15 +155,9 @@ lang_en() {
     M[d_py_cancel]='Installation of %s was cancelled.'
     M[d_pip]='pip is not installed.'
     M[d_venv_mod]='The venv module for %s is not installed.'
-    M[d_stub_rm]='Could not remove the stub %s (sudo needed). Remove it manually.'
-    M[d_stub_inst]='Could not install the stub to %s (sudo needed).'
-    M[d_stub_src]='%s not found: it is required when APP_ENV=DEVELOPMENT.'
-    M[d_stub_mark]="%s has no marker '%s': such a stub cannot be removed safely later."
-    M[d_tmp]='Could not create a temporary file.'
     M[d_new_mv]='Could not move %s to the archive.'
     M[err_trap]='run.sh: error (code %s), line %s. Details: %s'
     M[new_title]='RESET TO BASE SETTINGS. The following will be moved to the archive:'
-    M[new_stub]='usbrelay stub %s will be removed (sudo)'
     M[new_archive]='Archive folder: %s'
     M[new_keep]='The virtual environment (%s) is not touched.'
     M[new_confirm]='Type NEW to confirm (anything else cancels): '
@@ -195,7 +186,6 @@ lang_ru() {
     M[first_env]='Файл .env (значения берутся из run/env.txt, после чего run/env.txt очищается)'
     M[first_logs]='Журналы: %s'
     M[first_db]='База данных: %s, папка backup: %s'
-    M[first_stub]='Заглушка usbrelay в %s (APP_ENV=DEVELOPMENT, sudo)'
     M[first_ask]='Выполнить все действия из списка?'
     M[first_declined]='Отменено. Ничего не создано.'
     M[q_mkdir]='Создать папку %s?'
@@ -203,13 +193,13 @@ lang_ru() {
     M[q_pkg]="Установить пакет '%s'?"
     M[q_python]='Установить %s?'
     M[q_venv]='Создать виртуальное окружение %s?'
-    M[q_stub]='APP_ENV=DEVELOPMENT: установить заглушку usbrelay в %s (sudo)?'
     M[q_envcreate]='Файл .env не найден. Создать его?'
     M[q_envrewrite]='В .env не хватает переменных или значения исправлены. Перезаписать .env по шаблону (неизвестные переменные будут удалены)?'
     M[q_project_dir]="PROJECT_DIR='%s', а проект в '%s'. Заменить пути (%s) на значения по умолчанию?"
     M[q_site]="SITE_WEATHER='%s' неизвестен. Заменить на MET_NO?"
     M[d_project_dir]="Пути указывают на другой проект ('%s'). Исправьте PROJECT_DIR или пути."
     M[d_site]="Неизвестный SITE_WEATHER='%s' (допустимо: OPENWEATHERMAP, TOMORROW, OPEN_METEO, MET_NO)."
+    M[d_cfg_missing]='Конфигурация пришла из окружения, но не заданы переменные: %s'
     M[d_env_write]='Не удалось записать %s'
     M[d_log]='Не удалось открыть журнал %s'
     M[d_dir]='Папка %s не создана'
@@ -220,15 +210,9 @@ lang_ru() {
     M[d_py_cancel]='Установка %s отменена.'
     M[d_pip]='pip не установлен.'
     M[d_venv_mod]='Модуль venv для %s не установлен.'
-    M[d_stub_rm]='Не удалось удалить заглушку %s (нужны права sudo). Удалите её вручную.'
-    M[d_stub_inst]='Не удалось установить заглушку в %s (нужны права sudo).'
-    M[d_stub_src]='Не найден %s: он нужен при APP_ENV=DEVELOPMENT.'
-    M[d_stub_mark]="В %s нет маркера '%s': такую заглушку потом нельзя безопасно удалить."
-    M[d_tmp]='Не удалось создать временный файл.'
     M[d_new_mv]='Не удалось перенести %s в архив.'
     M[err_trap]='run.sh: ошибка (код %s), строка %s. Подробности: %s'
     M[new_title]='СБРОС К БАЗОВЫМ НАСТРОЙКАМ. В архив будет перенесено:'
-    M[new_stub]='заглушка usbrelay %s будет удалена (sudo)'
     M[new_archive]='Папка архива: %s'
     M[new_keep]='Виртуальное окружение (%s) не затрагивается.'
     M[new_confirm]='Для подтверждения введите NEW (всё остальное — отмена): '
@@ -257,7 +241,6 @@ lang_uk() {
     M[first_env]='Файл .env (значення беруться з run/env.txt, після чого run/env.txt очищається)'
     M[first_logs]='Журнали: %s'
     M[first_db]='База даних: %s, папка backup: %s'
-    M[first_stub]='Заглушка usbrelay у %s (APP_ENV=DEVELOPMENT, sudo)'
     M[first_ask]='Виконати всі дії зі списку?'
     M[first_declined]='Скасовано. Нічого не створено.'
     M[q_mkdir]='Створити папку %s?'
@@ -265,13 +248,13 @@ lang_uk() {
     M[q_pkg]="Встановити пакет '%s'?"
     M[q_python]='Встановити %s?'
     M[q_venv]='Створити віртуальне середовище %s?'
-    M[q_stub]='APP_ENV=DEVELOPMENT: встановити заглушку usbrelay у %s (sudo)?'
     M[q_envcreate]='Файл .env не знайдено. Створити його?'
     M[q_envrewrite]='В .env бракує змінних або значення виправлено. Перезаписати .env за шаблоном (невідомі змінні буде видалено)?'
     M[q_project_dir]="PROJECT_DIR='%s', а проєкт у '%s'. Замінити шляхи (%s) на значення за замовчуванням?"
     M[q_site]="SITE_WEATHER='%s' невідомий. Замінити на MET_NO?"
     M[d_project_dir]="Шляхи вказують на інший проєкт ('%s'). Виправте PROJECT_DIR або шляхи."
     M[d_site]="Невідомий SITE_WEATHER='%s' (допустимо: OPENWEATHERMAP, TOMORROW, OPEN_METEO, MET_NO)."
+    M[d_cfg_missing]='Конфігурація прийшла з оточення, але не задано змінні: %s'
     M[d_env_write]='Не вдалося записати %s'
     M[d_log]='Не вдалося відкрити журнал %s'
     M[d_dir]='Папку %s не створено'
@@ -282,15 +265,9 @@ lang_uk() {
     M[d_py_cancel]='Встановлення %s скасовано.'
     M[d_pip]='pip не встановлено.'
     M[d_venv_mod]='Модуль venv для %s не встановлено.'
-    M[d_stub_rm]='Не вдалося видалити заглушку %s (потрібні права sudo). Видаліть її вручну.'
-    M[d_stub_inst]='Не вдалося встановити заглушку в %s (потрібні права sudo).'
-    M[d_stub_src]='Не знайдено %s: він потрібен при APP_ENV=DEVELOPMENT.'
-    M[d_stub_mark]="У %s немає маркера '%s': таку заглушку потім не можна безпечно видалити."
-    M[d_tmp]='Не вдалося створити тимчасовий файл.'
     M[d_new_mv]='Не вдалося перенести %s в архів.'
     M[err_trap]='run.sh: помилка (код %s), рядок %s. Подробиці: %s'
     M[new_title]='СКИДАННЯ ДО БАЗОВИХ НАЛАШТУВАНЬ. В архів буде перенесено:'
-    M[new_stub]='заглушку usbrelay %s буде видалено (sudo)'
     M[new_archive]='Папка архіву: %s'
     M[new_keep]='Віртуальне середовище (%s) не чіпається.'
     M[new_confirm]='Для підтвердження введіть NEW (усе інше — скасування): '
@@ -319,7 +296,6 @@ lang_de() {
     M[first_env]='Datei .env (Werte stammen aus run/env.txt, danach wird run/env.txt geleert)'
     M[first_logs]='Protokolle: %s'
     M[first_db]='Datenbank: %s, Backup-Ordner: %s'
-    M[first_stub]='usbrelay-Platzhalter in %s (APP_ENV=DEVELOPMENT, sudo)'
     M[first_ask]='Alle genannten Aktionen ausführen?'
     M[first_declined]='Abgebrochen. Es wurde nichts angelegt.'
     M[q_mkdir]='Ordner %s anlegen?'
@@ -327,13 +303,13 @@ lang_de() {
     M[q_pkg]="Paket '%s' installieren?"
     M[q_python]='%s installieren?'
     M[q_venv]='Virtuelle Umgebung %s anlegen?'
-    M[q_stub]='APP_ENV=DEVELOPMENT: usbrelay-Platzhalter nach %s installieren (sudo)?'
     M[q_envcreate]='Datei .env nicht gefunden. Anlegen?'
     M[q_envrewrite]='In .env fehlen Variablen oder Werte wurden korrigiert. .env nach Vorlage neu schreiben (unbekannte Variablen werden entfernt)?'
     M[q_project_dir]="PROJECT_DIR='%s', das Projekt liegt aber in '%s'. Pfade (%s) auf Standardwerte setzen?"
     M[q_site]="SITE_WEATHER='%s' ist unbekannt. Durch MET_NO ersetzen?"
     M[d_project_dir]="Die Pfade zeigen auf ein anderes Projekt ('%s'). PROJECT_DIR oder die Pfade korrigieren."
     M[d_site]="Unbekannter SITE_WEATHER='%s' (erlaubt: OPENWEATHERMAP, TOMORROW, OPEN_METEO, MET_NO)."
+    M[d_cfg_missing]='Die Konfiguration kommt aus der Umgebung, aber diese Variablen sind nicht gesetzt: %s'
     M[d_env_write]='%s konnte nicht geschrieben werden'
     M[d_log]='Protokoll %s konnte nicht geöffnet werden'
     M[d_dir]='Ordner %s wurde nicht angelegt'
@@ -344,15 +320,9 @@ lang_de() {
     M[d_py_cancel]='Installation von %s abgebrochen.'
     M[d_pip]='pip ist nicht installiert.'
     M[d_venv_mod]='Das venv-Modul für %s ist nicht installiert.'
-    M[d_stub_rm]='Platzhalter %s konnte nicht entfernt werden (sudo nötig). Bitte manuell entfernen.'
-    M[d_stub_inst]='Platzhalter konnte nicht nach %s installiert werden (sudo nötig).'
-    M[d_stub_src]='%s nicht gefunden: wird bei APP_ENV=DEVELOPMENT benötigt.'
-    M[d_stub_mark]="%s enthält die Markierung '%s' nicht: ein solcher Platzhalter lässt sich später nicht sicher entfernen."
-    M[d_tmp]='Temporäre Datei konnte nicht angelegt werden.'
     M[d_new_mv]='%s konnte nicht ins Archiv verschoben werden.'
     M[err_trap]='run.sh: Fehler (Code %s), Zeile %s. Details: %s'
     M[new_title]='ZURÜCKSETZEN AUF GRUNDEINSTELLUNGEN. Folgendes wird ins Archiv verschoben:'
-    M[new_stub]='usbrelay-Platzhalter %s wird entfernt (sudo)'
     M[new_archive]='Archivordner: %s'
     M[new_keep]='Die virtuelle Umgebung (%s) bleibt unberührt.'
     M[new_confirm]='Zum Bestätigen NEW eingeben (alles andere bricht ab): '
@@ -469,7 +439,7 @@ fail() {
     shift
     msg "$key" "$@"
     printf '❌ %s\n' "$REPLY" >&4
-    exit 1
+    exit "$EXIT_CONFIG"
 }
 
 # Error: to the terminal (fd 4) and to the journal, then stop
@@ -483,7 +453,7 @@ die() {
     printf '❌ %s\n' "$text" >&4
     note "ERROR: $REPLY"
     if [ "$LOG_ALLOWED" = true ] && [ "$LOG_READY" != true ]; then open_log || true; fi
-    exit 1
+    exit "$EXIT_CONFIG"
 }
 
 on_err() {
@@ -648,81 +618,6 @@ app_running() {
     pgrep -f -- 'm app\.main' &>/dev/null
 }
 
-#################################### usbrelay stub / Заглушка usbrelay ####################################
-# State of the file $RELAY_BIN -> REPLY:
-# Стан файлу $RELAY_BIN → REPLY:
-#   none    - no file
-#   none    — файлу немає
-#   stub    - our stub (a regular file with the marker $STUB_MARK)
-#   stub    — наша заглушка (звичайний файл з маркером $STUB_MARK)
-#   foreign - any other file (real usbrelay, a link, etc.): we do not touch it
-#   foreign — будь-який інший файл (справжній usbrelay, посилання тощо): його не чіпаємо
-relay_state() {
-    if [ ! -e "$RELAY_BIN" ] && [ ! -L "$RELAY_BIN" ]; then
-        REPLY="none"
-    elif [ -f "$RELAY_BIN" ] && [ ! -L "$RELAY_BIN" ] && grep -qaF -- "$STUB_MARK" "$RELAY_BIN" 2>/dev/null; then
-        REPLY="stub"
-    else
-        REPLY="foreign"
-    fi
-}
-
-# Install/remove the stub according to the final APP_ENV and mode
-# Встановлення/видалення заглушки за підсумковим APP_ENV і режимом
-manage_relay_stub() {
-    local st tmp
-    relay_state
-    st="$REPLY"
-
-    # The stub is not needed: server (AUTO) or APP_ENV is not DEVELOPMENT
-    # Заглушка не потрібна: сервер (AUTO) або APP_ENV не DEVELOPMENT
-    if [ "$AUTO" = true ] || [ "${FINAL[APP_ENV]}" != "DEVELOPMENT" ]; then
-        if [ "$st" = stub ]; then
-            note "APP_ENV=${FINAL[APP_ENV]} (AUTO=$AUTO): stub found at $RELAY_BIN, removing"
-            run_sudo rm -f -- "$RELAY_BIN" || die d_stub_rm "$RELAY_BIN"
-            rm -f -- "$STUB_STATE" 2>/dev/null || note "Warning: could not remove $STUB_STATE"
-            note "Stub $RELAY_BIN removed"
-        fi
-        return 0
-    fi
-
-    # APP_ENV=DEVELOPMENT, normal mode
-    # APP_ENV=DEVELOPMENT, звичайний режим
-    if [ "$st" = foreign ]; then
-        note "APP_ENV=DEVELOPMENT, but $RELAY_BIN is not a stub (real usbrelay): stub is not installed"
-        return 0
-    fi
-
-    [ -f "$STUB_SRC" ] || die d_stub_src "$STUB_SRC"
-    grep -qF -- "$STUB_MARK" "$STUB_SRC" || die d_stub_mark "$STUB_SRC" "$STUB_MARK"
-
-    tmp="$(mktemp)" || die d_tmp
-    tr -d '\r' < "$STUB_SRC" > "$tmp"   # in case of CRLF (otherwise "bad interpreter") / на випадок CRLF (інакше «bad interpreter»)
-
-    if [ "$st" = stub ] && [ -x "$RELAY_BIN" ] && cmp -s "$tmp" "$RELAY_BIN"; then
-        rm -f -- "$tmp"
-        note "Stub $RELAY_BIN is already installed and up to date"
-        return 0
-    fi
-
-    if [ "$st" = none ]; then
-        if ! ask_listed q_stub "$RELAY_BIN"; then
-            rm -f -- "$tmp"
-            note "Stub installation declined: the application will work without usbrelay"
-            return 0
-        fi
-    else
-        note "Stub $RELAY_BIN differs from $STUB_SRC, updating"
-    fi
-
-    if ! run_sudo install -m 755 -- "$tmp" "$RELAY_BIN"; then
-        rm -f -- "$tmp"
-        die d_stub_inst "$RELAY_BIN"
-    fi
-    rm -f -- "$tmp"
-    note "usbrelay stub installed: $RELAY_BIN (APP_ENV=DEVELOPMENT)"
-}
-
 #################################### Parsing env files / Розбір env-файлів ####################################
 # Line of the form:  NAME = 'value'  # comment   ->  P_NAME, P_VAL, P_TAIL (tail with the comment)
 # Рядок вигляду:  NAME = 'value'  # коментар   →  P_NAME, P_VAL, P_TAIL (хвіст з коментарем)
@@ -793,7 +688,7 @@ OPT_SPEC=(
     SERVER_HOST SERVER_PORT
     $'# Python version to install\n# Версія Python, яку потрібно встановити'
     PYTHON_VERSION
-    $'# Application mode: DEVELOPMENT - development (usbrelay stub), otherwise (STAGING etc.) - real relay\n# Режим застосунку: DEVELOPMENT — розробка (заглушка usbrelay), інакше (STAGING тощо) — справжнє реле'
+    $'# Application mode: DEVELOPMENT - development (the application emulates the relay), otherwise (STAGING, PRODUCTION) - real relay\n# Режим застосунку: DEVELOPMENT — розробка (застосунок імітує реле), інакше (STAGING, PRODUCTION) — справжнє реле'
     APP_ENV
     $'# Project location, for checking the env file\n# Розташування проєкту, для перевірки файлу env'
     PROJECT_DIR
@@ -828,7 +723,7 @@ get_default() {
         SERVER_HOST)       REPLY="0.0.0.0" ;;
         SERVER_PORT)       REPLY="8000" ;;
         PYTHON_VERSION)    REPLY="3.12" ;;
-        APP_ENV)           if [ "$AUTO" = true ]; then REPLY="STAGING"; else REPLY="DEVELOPMENT"; fi ;;
+        APP_ENV)           REPLY="DEVELOPMENT" ;;
         PROJECT_DIR)       REPLY="$DIR_PATH" ;;
         RELAY_ID)          REPLY="959BI_1" ;;
         RELAY_INVERTED)    REPLY="false" ;;
@@ -916,29 +811,6 @@ clear_env_txt() {
     return 0
 }
 
-# Targeted APP_ENV replacement in an existing .env (the rest of the content is unchanged, permissions are kept)
-# Точкова заміна APP_ENV у наявному .env (решта вмісту не змінюється, права зберігаються)
-set_app_env_in_file() {
-    local new="$1" tmp="$ENV_FILE.tmp" found line
-    (
-        umask 077
-        found=false
-        {
-            while IFS= read -r line || [ -n "$line" ]; do
-                if parse_assign "$line" && [ "$P_NAME" = "APP_ENV" ]; then
-                    printf "APP_ENV = '%s'%s\n" "$new" "$P_TAIL"
-                    found=true
-                else
-                    printf '%s\n' "${line%$'\r'}"
-                fi
-            done < "$ENV_FILE"
-            if [ "$found" = false ]; then printf "APP_ENV = '%s'\n" "$new"; fi
-        } > "$tmp"
-    ) || return 1
-    chmod --reference="$ENV_FILE" -- "$tmp" 2>/dev/null || true
-    mv -f -- "$tmp" "$ENV_FILE"
-}
-
 #################################### Option -new: full reset / Параметр -new: загальне скидання ####################################
 reset_add() {
     if [ -e "$2" ] || [ -L "$2" ]; then
@@ -948,7 +820,7 @@ reset_add() {
 }
 
 do_reset() {
-    local ver prefix db_dir db_name log_dir backup f base ts archive i n dest stub_found=false
+    local ver prefix db_dir db_name log_dir backup f base ts archive i n dest
     local work_log api_log
 
     if [ "$AUTO" = true ]; then fail new_auto; fi
@@ -984,10 +856,8 @@ do_reset() {
             if [ -f "$f" ]; then reset_add logs "$f"; fi
         done
     done
-    relay_state
-    if [ "$REPLY" = stub ]; then stub_found=true; fi
 
-    if [ "${#NEW_SRC[@]}" -eq 0 ] && [ "$stub_found" = false ]; then
+    if [ "${#NEW_SRC[@]}" -eq 0 ]; then
         msg new_nothing
         tty_out "$REPLY"
     else
@@ -996,10 +866,6 @@ do_reset() {
         msg new_title
         tty_out "$REPLY"
         for n in "${NEW_SRC[@]}"; do tty_out "  - $n"; done
-        if [ "$stub_found" = true ]; then
-            msg new_stub "$RELAY_BIN"
-            tty_out "  - $REPLY"
-        fi
         msg new_archive "$archive"
         tty_out "$REPLY"
         msg new_keep "${ENVF_VAL[VENV_DIR]:-$DIR_PATH/venv}/${ENVF_VAL[VENV_NAME]:-venv_smart_home_climate}"
@@ -1018,10 +884,6 @@ do_reset() {
                 fail d_new_mv "${NEW_SRC[$i]}"
             fi
         done
-        if [ "$stub_found" = true ]; then
-            run_sudo rm -f -- "$RELAY_BIN" || fail d_stub_rm "$RELAY_BIN"
-            rm -f -- "$STUB_STATE" 2>/dev/null || true
-        fi
         note "RESET: ${#NEW_SRC[@]} item(s) moved to $archive"
         msg new_done "$archive"
         tty_out "$REPLY"
@@ -1034,6 +896,22 @@ do_reset() {
     FORCE_FIRST=true
     ENVF_VAL=()
     HAVE_ENVF=false
+}
+
+#################################### Configuration from the environment / Конфігурація з оточення ####################################
+# ENV_CONFIG=true if at least one project variable is set in the environment (the launcher loaded the config file)
+# ENV_CONFIG=true, якщо в оточенні задано хоча б одну змінну проєкту (лаунчер завантажив файл конфігурації)
+detect_env_config() {
+    local n
+    ENV_CONFIG=false
+    if [ "$IGNORE_ENV" = true ]; then return 0; fi
+    for n in "${REQ_NAMES[@]}" "${OPT_NAMES[@]}"; do
+        if [ -n "${!n:-}" ]; then
+            ENV_CONFIG=true
+            return 0
+        fi
+    done
+    return 0
 }
 
 #################################### Detecting the first start / Визначення першого старту ####################################
@@ -1058,8 +936,6 @@ resolve_config() {
     FINAL=()
     defaulted=()
     FIXED=false
-    APP_ENV_DEFAULTED=false
-    APP_ENV_DOWNGRADED=false
 
     # 1. Required: environment -> .env -> env.txt
     # 1. Обовʼязкові: оточення → .env → env.txt
@@ -1080,14 +956,25 @@ resolve_config() {
     VERSION="${FINAL[VERSION]}"
     [[ $VERSION =~ $RE_VER ]] || die bad_version "$VERSION"
     VERSION_PREFIX="${VERSION//./_}_"
-    if [ -n "${ENVF_VAL[VERSION]:-}" ] && [ -n "${TXT_VAL[VERSION]:-}" ] && [ "${ENVF_VAL[VERSION]}" != "${TXT_VAL[VERSION]}" ]; then
-        note "Warning: VERSION in .env ('${ENVF_VAL[VERSION]}') differs from env.txt ('${TXT_VAL[VERSION]}')"
+    if [ -n "${TXT_VAL[VERSION]:-}" ] && [ "$VERSION" != "${TXT_VAL[VERSION]}" ]; then
+        note "Warning: VERSION used ('$VERSION') differs from run/env.txt ('${TXT_VAL[VERSION]}'): the database name is built from VERSION"
     fi
     for n in "${!ENVF_VAL[@]}"; do
         if [ -z "${IS_OPT[$n]:-}" ] && [[ " ${REQ_NAMES[*]} " != *" $n "* ]]; then
             note "Warning: variable $n from .env is unknown and ignored"
         fi
     done
+
+    # 2a. Server (AUTO) with a configuration from the environment: every optional variable must be set
+    # 2a. Сервер (AUTO) з конфігурацією з оточення: кожна необовʼязкова змінна має бути задана
+    if [ "$AUTO" = true ] && [ "$ENV_CONFIG" = true ]; then
+        local miss=()
+        for n in "${OPT_NAMES[@]}"; do
+            if [ "$n" = "APP_LANGUAGE" ]; then continue; fi
+            if [ -z "${!n:-}" ]; then miss+=("$n"); fi
+        done
+        if [ "${#miss[@]}" -gt 0 ]; then die d_cfg_missing "${miss[*]}"; fi
+    fi
 
     # 3. Optional: environment -> .env -> env.txt -> default
     # 3. Необовʼязкові: оточення → .env → env.txt → за замовчуванням
@@ -1118,6 +1005,7 @@ resolve_config() {
     # 4. PROJECT_DIR: .env/оточення від іншого проєкту → скидаємо лише шляхи
     if [ "${FINAL[PROJECT_DIR]}" != "$DIR_PATH" ]; then
         note "PROJECT_DIR='${FINAL[PROJECT_DIR]}' does not match the project folder '$DIR_PATH'"
+        if [ "$AUTO" = true ]; then die d_project_dir "${FINAL[PROJECT_DIR]}"; fi
         if ask_confirm q_project_dir "${FINAL[PROJECT_DIR]}" "$DIR_PATH" "${PATH_VARS[*]}"; then
             FINAL[LOG_DIR]="$DIR_PATH/logs"
             for n in "${PATH_VARS[@]}"; do
@@ -1161,6 +1049,7 @@ resolve_config() {
             ;;
         *)
             note "SITE_WEATHER='${FINAL[SITE_WEATHER]}' is unknown (allowed: OPENWEATHERMAP, TOMORROW, OPEN_METEO, MET_NO)"
+            if [ "$AUTO" = true ]; then die d_site "${FINAL[SITE_WEATHER]}"; fi
             if ask_confirm q_site "${FINAL[SITE_WEATHER]}"; then
                 FINAL[SITE_WEATHER]="MET_NO"
                 FIXED=true
@@ -1170,26 +1059,21 @@ resolve_config() {
             ;;
     esac
 
-    # 8. APP_ENV: case; DEVELOPMENT with a real usbrelay -> STAGING
-    # 8. APP_ENV: регістр; DEVELOPMENT при справжньому usbrelay → STAGING
-    #    (in AUTO mode we change nothing: the stub is not installed there, and our stub is removed)
-    #    (у режимі AUTO нічого не змінюємо: заглушка там не ставиться, а наша заглушка видаляється)
+    # 8. APP_ENV: case. DEVELOPMENT = the application emulates the relay (run.sh does not touch usbrelay)
+    # 8. APP_ENV: регістр. DEVELOPMENT = застосунок імітує реле (run.sh usbrelay не чіпає)
     FINAL[APP_ENV]="${FINAL[APP_ENV]^^}"
-    for n in "${defaulted[@]}"; do
-        if [ "$n" = "APP_ENV" ]; then APP_ENV_DEFAULTED=true; fi
-    done
-    if [ "${FINAL[APP_ENV]}" = "DEVELOPMENT" ] && [ "$AUTO" != true ]; then
-        relay_state
-        if [ "$REPLY" = foreign ]; then
-            if [ "$APP_ENV_DEFAULTED" = true ]; then
-                note "APP_ENV defaults to DEVELOPMENT (first start), but $RELAY_BIN is a real usbrelay: stub not installed, APP_ENV becomes STAGING on the next start"
-            else
-                note "Warning: APP_ENV=DEVELOPMENT, but $RELAY_BIN is a real usbrelay. APP_ENV replaced with STAGING"
-                FINAL[APP_ENV]="STAGING"
-                APP_ENV_DOWNGRADED=true
-            fi
-        elif [ "$APP_ENV_DEFAULTED" = true ]; then
-            note "APP_ENV not set: DEVELOPMENT by default (normal mode), the usbrelay stub will be offered"
+    if [ "${FINAL[APP_ENV]}" = "DEVELOPMENT" ]; then
+        local env_default=false
+        for n in "${defaulted[@]}"; do
+            if [ "$n" = "APP_ENV" ]; then env_default=true; fi
+        done
+        if [ "$env_default" = true ]; then
+            note "WARNING: APP_ENV is not set, DEVELOPMENT by default: the application emulates the relay"
+        else
+            note "WARNING: APP_ENV=DEVELOPMENT: the application emulates the relay"
+        fi
+        if [ "$AUTO" = true ]; then
+            printf '⚠️  WARNING: APP_ENV=DEVELOPMENT, the relay is emulated by the application\n' >&4
         fi
     fi
 
@@ -1211,10 +1095,6 @@ confirm_first_start() {
     msg first_env;                                             tty_out "  - $REPLY"
     msg first_logs "${FINAL[LOG_DIR]}";                        tty_out "  - $REPLY"
     msg first_db "${FINAL[DB_DIR]}/${FINAL[DB_NAME]}" "${FINAL[BACKUP]}"; tty_out "  - $REPLY"
-    if [ "${FINAL[APP_ENV]}" = "DEVELOPMENT" ] && [ "$AUTO" != true ]; then
-        msg first_stub "$RELAY_BIN"
-        tty_out "  - $REPLY"
-    fi
     note "First start: Python ${FINAL[PYTHON_VERSION]}, venv ${FINAL[VENV_DIR]}/${FINAL[VENV_NAME]}, .env, logs ${FINAL[LOG_DIR]}, database ${FINAL[DB_DIR]}/${FINAL[DB_NAME]}"
     if ask_confirm first_ask; then
         PRECONSENT=true
@@ -1294,11 +1174,11 @@ if [ "$MODE_CALC" = true ]; then
     if app_running; then fail app_running; fi
 fi
 
-# Server without RUN_AUTO: no terminal + VERSION from the environment -> automatic mode
-# Сервер без RUN_AUTO: немає терміналу + VERSION з оточення → автоматичний режим
-if [ "$AUTO" != true ] && [ "$MODE_NEW" != true ] && [ -n "${VERSION:-}" ] && ! has_terminal; then
+# No terminal means nobody can answer: automatic mode (-new is an exception, it needs a terminal)
+# Немає терміналу — відповідати нікому: автоматичний режим (-new — виняток, йому потрібен термінал)
+if [ "$AUTO" != true ] && [ "$MODE_NEW" != true ] && ! has_terminal; then
     AUTO=true
-    note "No terminal and VERSION is set in the environment: automatic mode enabled (RUN_AUTO was not set)"
+    note "No terminal: automatic mode (RUN_AUTO was not set)"
 fi
 
 note "RUN START"
@@ -1324,6 +1204,7 @@ if [ "$MODE_NEW" = true ]; then
     early_language
 fi
 
+detect_env_config
 detect_first_start
 if [ "$FIRST_START" != true ]; then LOG_ALLOWED=true; fi
 
@@ -1334,16 +1215,12 @@ if [ "$FIRST_START" = true ]; then
     LOG_ALLOWED=true
 fi
 
-handle_env_file
-
-# APP_ENV DEVELOPMENT -> STAGING: targeted, without questions (the rest of .env is not touched)
-# APP_ENV DEVELOPMENT → STAGING: точково, без питань (решта .env не чіпається)
-if [ "$APP_ENV_DOWNGRADED" = true ] && [ -f "$ENV_FILE" ] && [ "$AUTO" != true ]; then
-    if set_app_env_in_file "STAGING"; then
-        note "APP_ENV replaced with STAGING in $ENV_FILE"
-    else
-        note "Warning: could not update APP_ENV in $ENV_FILE"
-    fi
+# Values came from the environment (server): .env is not created or changed, env.txt is not cleared
+# Значення прийшли з оточення (сервер): .env не створюється і не змінюється, env.txt не очищається
+if [ "$ENV_CONFIG" = true ]; then
+    note ".env is not created or changed: the configuration comes from the environment"
+else
+    handle_env_file
 fi
 
 ################################ Journal and output / Журнал і вивід ################################
@@ -1366,9 +1243,6 @@ check_or_create_file "$WORK_LOG" "run/log.txt" || die d_file "$WORK_LOG"
 check_or_create_file "$API_LOG"  "run/log.txt" || die d_file "$API_LOG"
 check_or_create_dir "$DB_DIR"   || die d_dir "$DB_DIR"
 check_or_create_dir "$BACKUP"   || die d_dir "$BACKUP"
-
-############################ usbrelay relay / Реле usbrelay ############################
-manage_relay_stub
 
 ########################### Python check / Перевірка Python ###########################
 if command -v "$PY" &>/dev/null; then
