@@ -24,6 +24,8 @@
 # Автоматичний режим (сервер): задано змінну оточення RUN_AUTO=true (наприклад, в unit-файлі systemd).
 #   All questions are answered "yes", an existing .env is not touched, python/pip are not installed (stop instead).
 #   Усі питання отримують «так», наявний .env не чіпається, python/pip не встановлюються (замість цього зупинка).
+#   AUTO is also enabled when there is NO terminal at all and VERSION is already set in the environment
+#   (server started by systemd/cron without RUN_AUTO): nobody could answer the questions anyway.
 # Normal mode (development): every action only with consent in the terminal. No terminal means "no".
 # Звичайний режим (розробка): будь-яка дія лише зі згоди в терміналі. Немає терміналу — «ні».
 #
@@ -398,7 +400,7 @@ normalize_lang() {
     v="${v:0:2}"
     case "$v" in
         ru) REPLY="ru" ;;
-        uk|uk) REPLY="uk" ;;
+        uk) REPLY="uk" ;;
         de) REPLY="de" ;;
         *) REPLY="en" ;;
     esac
@@ -1290,6 +1292,13 @@ if [ "$MODE_NEW" = true ] && [ "$MODE_CALC" = true ]; then fail both_modes; fi
 if [ "$MODE_CALC" = true ]; then
     [ -f "$CALC_FILE" ] || fail calc_missing "$CALC_FILE"
     if app_running; then fail app_running; fi
+fi
+
+# Server without RUN_AUTO: no terminal + VERSION from the environment -> automatic mode
+# Сервер без RUN_AUTO: немає терміналу + VERSION з оточення → автоматичний режим
+if [ "$AUTO" != true ] && [ "$MODE_NEW" != true ] && [ -n "${VERSION:-}" ] && ! has_terminal; then
+    AUTO=true
+    note "No terminal and VERSION is set in the environment: automatic mode enabled (RUN_AUTO was not set)"
 fi
 
 note "RUN START"

@@ -53,7 +53,7 @@ DEFAULT_SENSORS_CONFIG: List[Dict[str, Any]] = [
         "room": None,
         "height": 0.0,
         "role": "monitor",
-        "is_real": 0,
+        "is_real": 1,
         "branch": 0,
         "sort_order": 1,
         "enabled": 1,

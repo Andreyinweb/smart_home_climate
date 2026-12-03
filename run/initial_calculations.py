@@ -42,7 +42,7 @@ from app.services.gas_service import GasEngineService
 # True  -> clear existing calculated columns (set NULL / clear period_link_stats)
 #          and recalculate tables from scratch (primary measurements and tariffs are kept).
 # False -> fill only empty (NULL) cells and missing period_link_stats rows.
-OVERWRITE_EXISTING: bool = True
+OVERWRITE_EXISTING: bool = False
 
 # Tables included in recalculation. Comment out (#) any entry to skip it.
 TABLES_TO_RECALCULATE: List[str] = [
