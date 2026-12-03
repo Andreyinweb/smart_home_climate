@@ -66,14 +66,15 @@
         <span class="graph-legend-item"><i class="graph-dot-heat"></i>{{ t('graphs.legend_heat') }}</span>
     </div>
 
-    <div id="graphError" class="error-item" hidden>
-        {{ ico('alert') }}
-        <span id="graphErrorText"></span>
-    </div>
-
     <div id="graphEmpty" class="empty label" hidden>{{ t('graphs.no_data') }}</div>
 
     <div id="graphCanvas" class="graph-canvas"></div>
+
+    <div id="graphError" class="error-item">        
+        {{ ico('alert') }}
+        <span id="graphErrorText">{{ error }}</span>        
+    </div>
+    
 </section>
 
 {% endblock %}

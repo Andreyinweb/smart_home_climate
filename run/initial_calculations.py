@@ -36,27 +36,27 @@ from app.services.gas_service import GasEngineService
 
 
 # ==============================================================================
-# 1. НАСТРОЙКИ ПЕРЕСЧЁТА (МЕНЯТЬ ПЕРЕД ЗАПУСКОМ ПРИ НЕОБХОДИМОСТИ)
+# 1. RECALCULATION SETTINGS (ADJUST BEFORE RUNNING IF NEEDED)
 # ==============================================================================
 
-# True  -> удалить имеющиеся расчётные данные (установить NULL / очистить period_link_stats)
-#          и пересчитать таблицы полностью заново (первичные измерения и тарифы сохраняются).
-# False -> заполнять только пустые (NULL) ячейки и недостающие строки period_link_stats.
-OVERWRITE_EXISTING: bool = False
+# True  -> clear existing calculated columns (set NULL / clear period_link_stats)
+#          and recalculate tables from scratch (primary measurements and tariffs are kept).
+# False -> fill only empty (NULL) cells and missing period_link_stats rows.
+OVERWRITE_EXISTING: bool = True
 
-# Таблицы, участвующие в пересчёте. Закомментируйте (#) любую, чтобы пропустить её.
+# Tables included in recalculation. Comment out (#) any entry to skip it.
 TABLES_TO_RECALCULATE: List[str] = [
     "table_sensor_data",
     "period_link_stats",
     "gas_table",
 ]
 
-# Размер батча (количество строк на один executemany) для экономии ОЗУ и снижения нагрузки на CPU.
+# Batch size (rows per executemany) to save RAM and reduce CPU load.
 BATCH_SIZE: int = 500
 
 
 # ==============================================================================
-# 2. ЛОКАЛИЗАЦИЯ СООБЩЕНИЙ СКРИПТА
+# 2. SCRIPT MESSAGE LOCALIZATION
 # ==============================================================================
 
 log = logging.getLogger("climat_app.initial_calculations")
@@ -167,7 +167,7 @@ def msg(key: str, **params: Any) -> str:
 
 
 # ==============================================================================
-# 3. ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ ДЛЯ БД И ПАКЕТИРОВАНИЯ
+# 3. DATABASE AND BATCHING HELPERS
 # ==============================================================================
 
 _SENSOR_PREFIXES: Tuple[str, ...] = (
@@ -264,7 +264,7 @@ def _values_differ(a: Any, b: Any, tol: float = 1e-9) -> bool:
 
 
 # ==============================================================================
-# 4. ПЕРЕСЧЁТ period_link_stats (ШАГ 1)
+# 4. RECALCULATE period_link_stats (STEP 1)
 # ==============================================================================
 
 
@@ -404,7 +404,7 @@ def recalculate_period_link_stats(
 
 
 # ==============================================================================
-# 5. ПЕРЕСЧЁТ table_sensor_data (ШАГ 2)
+# 5. RECALCULATE table_sensor_data (STEP 2)
 # ==============================================================================
 
 
@@ -950,7 +950,7 @@ def recalculate_sensor_data(conn: sqlite3.Connection, overwrite: bool) -> None:
 
 
 # ==============================================================================
-# 6. ПЕРЕСЧЁТ gas_table (ШАГ 3)
+# 6. RECALCULATE gas_table (STEP 3)
 # ==============================================================================
 
 
@@ -1182,7 +1182,7 @@ def recalculate_gas_table(conn: sqlite3.Connection, overwrite: bool) -> None:
 
 
 # ==============================================================================
-# 7. ТОЧКА ВХОДА (ВЫЗОВ ИЗ run/run.sh -calc ИЛИ НАПРЯМУЮ)
+# 7. ENTRY POINT (CALLED FROM run/run.sh -calc OR DIRECTLY)
 # ==============================================================================
 
 

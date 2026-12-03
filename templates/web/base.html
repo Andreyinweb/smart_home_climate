@@ -56,7 +56,7 @@
             <div class="header-row">
                 <button class="menu-btn" id="menuBtn" type="button" aria-label="{{ t('nav.menu') }}">{{ ico('menu') }}</button>
                 <div>
-                    <div class="label">{{ t('hdr.poll') }}</div>
+                    <a class="label" href="/">{{ t('hdr.poll') }}</a>
                     <div class="poll-time">{{ hdr.time|default('—') }}</div>
                 </div>
                 <div class="statuses">
@@ -70,7 +70,7 @@
                     <span class="label sensor-name"> </span>
                 </div>
                 <div class="temps">
-                    <div><div class="label">{{ t('hdr.from') }}</div><div class="min">{{ hdr.t_min|default('—') }} °C</div></div>
+                    <div><div class="label" ><a href="/programmer">{{ t('hdr.from') }}</div><div class="min">{{ hdr.t_min|default('—') }} °C</a></div></div>
                     <div><div class="label">{{ t('hdr.now') }}</div><div class="now">{{ hdr.t_now|default('—') }} °C</div></div>
                     <div><div class="label">{{ t('hdr.to') }}</div><div class="max">{{ hdr.t_max|default('—') }} °C</div></div>
                 </div>
