@@ -10,6 +10,11 @@
     <span class="label" id="graphMeta"></span>
 </div>
 
+<div id="graphError" class="error-item" role="alert"{% if not error %} hidden{% endif %}>
+    <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l10 18H2zM12 10v5M12 18h.01"/></svg>
+    <span id="graphErrorText">{{ error or '' }}</span>
+</div>
+
 <!-- GRAPH TYPE & PERIOD CONTROLS -->
 <form class="card stack" id="graphForm" method="get" action="/graphs">
     <div class="field">
@@ -69,21 +74,13 @@
     <div id="graphEmpty" class="empty label" hidden>{{ t('graphs.no_data') }}</div>
 
     <div id="graphCanvas" class="graph-canvas"></div>
-
-    <div id="graphError" class="error-item">        
-        {{ ico('alert') }}
-        <span id="graphErrorText">{{ error }}</span>        
-    </div>
-    
 </section>
 
 {% endblock %}
 
 {% block scripts %}
 <script src="/static/js/echarts.min.js"></script>
-<script>
-(function () {
-    const I18N = {{ {
+<script type="application/json" id="i18nData">{{ {
         'all': t('graphs.sensors_all'),
         'loading': t('graphs.loading'),
         'load_error': t('graphs.load_error'),
@@ -99,7 +96,10 @@
         'tt_cost': t('graphs.tt_cost'),
         'tt_gas_meter': t('graphs.tt_gas_meter'),
         'unit_m3': t('unit.m3'),
-    } | tojson }};
+    } | tojson }}</script>
+<script>
+(function () {
+    const I18N = JSON.parse(document.getElementById('i18nData').textContent);
 
     const form = document.getElementById('graphForm');
     const typeSelect = document.getElementById('graph_type');
@@ -149,18 +149,14 @@
         return clean.slice(8, 10) + '.' + clean.slice(5, 7) + '.' + clean.slice(0, 4) + ' ' + clean.slice(11, 16);
     }
 
-    function readThemeVars() {
-        const cs = getComputedStyle(document.documentElement);
-        const get = (name, fb) => (cs.getPropertyValue(name).trim() || fb);
-        return {
-            text: get('--text', '#e9e6ff'),
-            label: get('--label', '#9a95c8'),
-            line: get('--line', '#2f2c58'),
-            card: get('--card', '#1c1a3a'),
-            inner: get('--inner', '#0f0e22'),
-            accent: get('--accent', '#7c3acd'),
-        };
-    }
+    // Графики всегда на светлом фоне, независимо от темы сайта
+    const CHART_THEME = {
+        text: '#1f2330',
+        label: '#5b6075',
+        line: '#d3d7e3',
+        card: '#ffffff',
+        accent: '#7c3acd',
+    };
 
     function setError(msg) {
         if (msg) {
@@ -391,7 +387,7 @@
         }
         emptyEl.hidden = true;
 
-        const theme = readThemeVars();
+        const theme = CHART_THEME;
         const visibleSeries = getVisibleSeries();
         const useCombined = !currentData.is_gas && currentLayout === 'combined';
         const isoTimes = currentData.timestamps.map(toIsoTs);
@@ -616,7 +612,7 @@
             syncUrl();
 
             layoutToggle.hidden = Boolean(data.is_gas);
-            eventLegendEl.hidden = Boolean(data.is_gas) || (!data.vent_spans.length && !data.heat_spans.length);
+            eventLegendEl.hidden = Boolean(data.is_gas) || (!(data.vent_spans || []).length && !(data.heat_spans || []).length);
 
             if (data.timestamps && data.timestamps.length) {
                 const rangeLabel = fmtTsShort(data.timestamps[0]) + ' — ' + fmtTsShort(data.timestamps[data.timestamps.length - 1]);
@@ -688,12 +684,6 @@
         }
     });
 
-    document.querySelectorAll('.theme-opt[data-theme-set]').forEach((btn) => {
-        btn.addEventListener('click', () => setTimeout(renderChart, 20));
-    });
-    if (window.matchMedia) {
-        window.matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => setTimeout(renderChart, 20));
-    }
     window.addEventListener('resize', () => { if (chart) chart.resize(); });
 
     document.addEventListener('DOMContentLoaded', () => {
@@ -702,4 +692,3 @@
 })();
 </script>
 {% endblock %}
-

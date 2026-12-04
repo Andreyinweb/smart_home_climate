@@ -119,6 +119,9 @@ a.status{text-decoration:none}
 .warn-icon{display:none;width:.75rem;height:.75rem;vertical-align:-1px;margin-right:.125rem}
 .floor[data-zone="critical"] .warn-icon{display:inline}
 
+/* [hidden] должен побеждать display:flex/grid у компонентов */
+[hidden]{display:none!important}
+
 /* Cycle errors */
 .errors{display:flex;flex-direction:column;gap:.3125rem}
 .error-item{display:flex;align-items:flex-start;gap:.5rem;background:var(--bad-bg);
@@ -353,4 +356,6 @@ body.menu-open .drawer{display:block}
 .graph-dot-vent,.graph-dot-heat{width:.625rem;height:.625rem;border-radius:.1875rem;display:inline-block}
 .graph-dot-vent{background:rgba(52,152,219,.45);border:1px solid #3498db}
 .graph-dot-heat{background:rgba(230,126,34,.45);border:1px solid #e67e22}
-.graph-canvas{width:100%;min-height:20rem}
+.graph-canvas{width:100%;min-height:20rem;background:#fff;border-radius:.5rem;overflow:hidden}
+
+.plain-link{color:inherit;text-decoration:none}
