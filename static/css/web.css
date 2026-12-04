@@ -230,6 +230,8 @@ table.t.wk .inp{padding:.25rem .3125rem;font-size:.75rem}
 .wk-dur{display:block;text-align:center;font-size:.75rem;font-variant-numeric:tabular-nums;color:var(--label)}
 tr.active-row td{background:var(--ok-bg)}
 tr.active-row .wk-dur{color:var(--text);font-weight:500}
+table.t.wk tr.wk-sep td{padding:.4375rem 0 .125rem;border-top:1.5px solid var(--line)}
+table.t.wk tr.wk-sep span{font-size:.6875rem;color:var(--label);letter-spacing:.02em}
 
 .btn-del{display:flex;align-items:center;justify-content:center;width:1.625rem;height:1.625rem;
   margin:0 auto;border:0;border-radius:50%;background:var(--bad-bg);color:var(--bad-text);cursor:pointer}
@@ -330,7 +332,7 @@ body.menu-open .drawer{display:block}
   .floor{transition:background .2s,border-color .2s}
 }
 
-/* Добавьте/обновите секцию /* Graphs */ в конце static/css/web.css (после строк .graph-img) */
+/* Добавьте/обновите секцию / Graphs / в конце static/css/web.css (после строк .graph-img) */
 
 /* Graphs */
 .field.wide{grid-column:1 / -1}
@@ -352,4 +354,3 @@ body.menu-open .drawer{display:block}
 .graph-dot-vent{background:rgba(52,152,219,.45);border:1px solid #3498db}
 .graph-dot-heat{background:rgba(230,126,34,.45);border:1px solid #e67e22}
 .graph-canvas{width:100%;min-height:20rem}
-

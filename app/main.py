@@ -130,10 +130,11 @@ async def lifespan(app: FastAPI):
                 )
 
                 work_log.info("[Cycle] Polling BLE sensors...")
-                ble_data = await asyncio.wait_for(
-                    fetch_all_ble_sensors(sys_settings, sensors=active_sensors),
-                    timeout=180.0,
-                )
+                ble_data = {}
+                try:
+                    ble_data = await asyncio.wait_for(fetch_all_ble_sensors(ble_data, sys_settings, sensors=active_sensors), timeout=300.0)
+                except asyncio.TimeoutError:
+                    pass
 
                 has_physical_sensors = any(
                     bool(s.get("is_real", 0)) for s in active_sensors

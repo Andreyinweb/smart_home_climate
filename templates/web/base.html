@@ -67,10 +67,10 @@
             <div class="panel">
                 <div class="panel-top">
                     <span class="label">{{ t('hdr.temp_sensor') }} <strong class="sensor-name">{{ hdr.temp_sensor_name|default('—') }}</strong></span>
-                    <span class="label sensor-name"> </span>
+                    <span class="label">{{ t('hdr.street') }} <strong class="sensor-name">{{ hdr.t_street|default('—') }}</strong></span>
                 </div>
                 <div class="temps">
-                    <div><div class="label" ><a href="/programmer">{{ t('hdr.from') }}</div><div class="min">{{ hdr.t_min|default('—') }} °C</a></div></div>
+                    <div><a href="/programmer"><div class="label" >{{ t('hdr.from') }}</div><div class="min">{{ hdr.t_min|default('—') }} °C</div></a></div>
                     <div><div class="label">{{ t('hdr.now') }}</div><div class="now">{{ hdr.t_now|default('—') }} °C</div></div>
                     <div><div class="label">{{ t('hdr.to') }}</div><div class="max">{{ hdr.t_max|default('—') }} °C</div></div>
                 </div>

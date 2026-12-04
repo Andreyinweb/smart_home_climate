@@ -108,7 +108,12 @@
                     </tr>
                 </thead>
                 <tbody>
+                    {% set ns = namespace(prev_day=none) %}
                     {% for row in week_records %}
+                    {% if week_mode != 'week' and ns.prev_day is not none and ns.prev_day != row.week_day %}
+                    <tr class="wk-sep" aria-hidden="true"><td colspan="5"><span>{{ t('wday.' ~ row.week_day) }}</span></td></tr>
+                    {% endif %}
+                    {% set ns.prev_day = row.week_day %}
                     <tr class="{% if flag_week and active_row_id is not none and row.id == active_row_id %}active-row{% endif %}" data-row-id="{{ row.id }}">
                         <td>
                             <input type="hidden" name="week_ids" value="{{ row.id }}">
@@ -278,7 +283,7 @@
         if (!table) return;
         const weekMode = programmerForm.dataset.weekMode || 'week';
         const allowedDays = (programmerForm.dataset.allowedDays || 'Mo_Su').split(',');
-        const trs = Array.from(table.querySelectorAll('tbody tr'));
+        const trs = Array.from(table.querySelectorAll('tbody tr[data-row-id]'));
         if (trs.length === 0) return;
 
         const items = trs.map((tr) => {

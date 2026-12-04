@@ -284,42 +284,21 @@ async def update_programmer(
                 detail=t("prog.err_const_order"),
             )
 
-    if c_min is not None and c_max is not None:
-        await programmer.save_programmer_const(c_min, c_max)
-
-    if week_ids:
-        parsed_temps = [_parse_float(v) for v in week_temps]
-
-        rows_heat = await db.get("heating_table", pk=1, pk_col="id", log_to_api=False)
-        heat_row = rows_heat[0] if rows_heat else None
-        rows_mode = _valid_week_mode(heat_row.get("week_mode") if heat_row else None)
-        allowed = settings.days_week_mode.get(rows_mode, ["Mo_Su"])
-
-        if rows_mode == "week":
-            sanitized_days = ["Mo_Su"] * len(week_ids)
-        else:
-            sanitized_days = [d if d in allowed else allowed[0] for d in week_days]
-
-        await programmer.save_programmer_week(
-            week_ids=week_ids,
-            week_days=sanitized_days,
-            week_times=week_times,
-            week_temps=parsed_temps,
-        )
-
-    await programmer.update_programmer_mode(
+    # Whole save (const, weekly rows, mode flags, temporary mode, evaluate) runs
+    # in one DB transaction; weekly days are sanitized inside the service.
+    await programmer.save_all(
+        const_min=c_min,
+        const_max=c_max,
+        temporarily=t_temp,
+        temporarily_time=t_time,
+        week_ids=week_ids,
+        week_days=week_days,
+        week_times=week_times,
+        week_temps=[_parse_float(v) for v in week_temps],
         flag_temporarily=is_flag_temporarily,
         flag_const=is_flag_const,
         flag_week=is_flag_week,
     )
-
-    if t_temp is not None:
-        await programmer.save_programmer_temporarily(
-            temporarily=t_temp,
-            temporarily_time=t_time,
-        )
-
-    await programmer.evaluate()
     await refresh_header()
     return RedirectResponse(url="/programmer", status_code=status.HTTP_303_SEE_OTHER)
 

@@ -34,6 +34,7 @@ _header: Dict[str, Any] = {
     "t_min": _EMPTY,
     "t_now": _EMPTY,
     "t_max": _EMPTY,
+    "t_street": _EMPTY,
     "h_street": _EMPTY,
     "humi_sensor_id": None,
     "humi_sensor_name": _EMPTY,
@@ -225,6 +226,7 @@ async def refresh_header() -> None:
     humi_name = str(primary_humi_sensor.get("name")) if primary_humi_sensor else _EMPTY
 
     t_now_raw = sensor_row.get(f"temp_{temp_id}") if temp_id is not None else None
+    t_street_raw = sensor_row.get(f"temp_{street_id}")
     h_street_raw = sensor_row.get(f"humi_{street_id}")
     primary_humi_raw = (
         sensor_row.get(f"humi_{primary_humi_id}")
@@ -262,6 +264,7 @@ async def refresh_header() -> None:
             "t_min": _fmt(heat.get("temperature_start")),
             "t_now": _fmt(t_now_raw),
             "t_max": _fmt(heat.get("temperature_stop")),
+            "t_street": _fmt(t_street_raw, " °C"),
             "h_street": _fmt(h_street_raw, "%"),
             "humi_sensor_id": primary_humi_id,
             "humi_sensor_name": humi_name,

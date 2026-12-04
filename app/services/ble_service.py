@@ -110,6 +110,7 @@ async def read_single_sensor(
 
 
 async def fetch_all_ble_sensors(
+    all_data,
     sys_settings: Optional[SystemSettings] = None,
     sensors: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[int, Dict[str, Any]]:
@@ -138,7 +139,6 @@ async def fetch_all_ble_sensors(
     )
     max_retries = int(getattr(sys_settings, "max_retries", 5) or 5)
 
-    all_data: Dict[int, Dict[str, Any]] = {}
     successful_labels: List[str] = []
 
     for sensor in sensors:
