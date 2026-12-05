@@ -424,7 +424,7 @@ async def toggle_heating_branch(
             context=context,
             status_code=status.HTTP_400_BAD_REQUEST,
         )
-    return RedirectResponse(url="/heating", status_code=status.HTTP_303_SEE_OTHER)
+    return RedirectResponse(url="/heating#branchesToggle", status_code=status.HTTP_303_SEE_OTHER)
 
 
 @router.post("/api/heating/branches/{branch_id}/update")

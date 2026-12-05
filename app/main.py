@@ -31,6 +31,7 @@ from app.routers import (
 from app.routers.sensors_router import ensure_street_sensor_sync, has_configured_sensors
 
 from app.services.ble_service import fetch_all_ble_sensors
+from app.services.branch_service import record_cycle_branch_history
 from app.services.climate_service import (
     build_sensor_record,
     calculate_climate_metrics,
@@ -41,14 +42,12 @@ from app.services import weather_service
 from app.services import backup_service
 from app.error_handlers import register_error_handlers
 
-# Timeout for graceful heating shutdown on application exit (seconds).
 SHUTDOWN_STOP_TIMEOUT = 10.0
 
 _FIRST_START_ALLOWED_PATHS = ("/sensors", "/api/sensors/save", "/favicon.ico")
 
 
 def _select_main_temp_sensor_id(sensors: list[dict]) -> int | None:
-    """Pick the primary indoor temperature sensor id by role (temperature -> temperature_humidity -> #2)."""
     indoor = [s for s in sensors if int(s["id"]) >= 2]
     chosen = (
         next((s for s in indoor if s.get("role") == "temperature"), None)
@@ -62,7 +61,6 @@ def _select_main_temp_sensor_id(sensors: list[dict]) -> int | None:
 def _select_main_humi_sensor_id(
     sensors: list[dict], fallback_temp_id: int | None = None
 ) -> int | None:
-    """Pick the primary indoor humidity sensor id by role (humidity -> temperature_humidity -> temp_id)."""
     indoor = [s for s in sensors if int(s["id"]) >= 2]
     chosen = (
         next((s for s in indoor if s.get("role") == "humidity"), None)
@@ -78,11 +76,9 @@ async def lifespan(app: FastAPI):
     work_log = logging.getLogger("climat_app.main")
     work_log.info("-" * 80)
 
-    # Create controller singletons once for both the polling loop and shutdown handler.
     heating_ctrl = get_heating_controller()
     programmer = get_programmer(heating_controller=heating_ctrl)
 
-    # Ensure Street (id=1) exists if name_sensor is empty, then check for id >= 2.
     ensure_street_sensor_sync()
     sensors_ready = await has_configured_sensors()
     app.state.sensors_ready = sensors_ready
@@ -107,7 +103,6 @@ async def lifespan(app: FastAPI):
     print(startup_message)
 
     async def ble_polling_loop():
-        # Wait until at least one indoor sensor (id >= 2) is configured and start data initialized.
         await app.state.sensors_ready_event.wait()
         last_backup_date: str | None = None
 
@@ -132,7 +127,10 @@ async def lifespan(app: FastAPI):
                 work_log.info("[Cycle] Polling BLE sensors...")
                 ble_data = {}
                 try:
-                    ble_data = await asyncio.wait_for(fetch_all_ble_sensors(ble_data, sys_settings, sensors=active_sensors), timeout=300.0)
+                    ble_data = await asyncio.wait_for(
+                        fetch_all_ble_sensors(ble_data, sys_settings, sensors=active_sensors),
+                        timeout=300.0,
+                    )
                 except asyncio.TimeoutError:
                     pass
 
@@ -208,24 +206,20 @@ async def lifespan(app: FastAPI):
                         getattr(sys_settings, "humidity_programmer", False)
                     )
 
-                    # Automatic heating control (errors propagate to the outer cycle handler;
-                    # header cache is still refreshed in finally so UI displays fresh sensor readings).
                     try:
-                        # 1. Programmer evaluation
                         await programmer.evaluate()
-                        # 2. Start/stop threshold check (temperature + optional humidity demand)
                         if main_temp is not None:
                             await heating_ctrl.check_temperature(
                                 main_temp,
                                 humidity=main_humi,
                                 humidity_programmer=humi_prog_enabled,
                             )
-                        # 3. Safety min/max limits
                         await heating_ctrl.min_max_temperature(
                             sensor_record, temp_sensor_id=temp_id
                         )
                     finally:
-                        # 4. Refresh header cache after sensor write / programmer evaluation
+                        # Record 1-to-1 branch activity snapshot for this cycle after heating evaluation.
+                        await record_cycle_branch_history(now_id)
                         await refresh_header()
                 else:
                     work_log.warning(
@@ -300,7 +294,6 @@ async def lifespan(app: FastAPI):
     except asyncio.CancelledError:
         pass
 
-    # 1. Graceful heating shutdown (with DB and history logging).
     try:
         work_log.info(
             "[Lifespan] Stopping heating via heating_ctrl.stop (stop_forcibly=1)..."
@@ -315,7 +308,6 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         work_log.error(f"[Lifespan] Error during graceful heating shutdown: {e}")
 
-    # 2. Failsafe: force relay off regardless of the result above.
     try:
         work_log.info("[Lifespan] Failsafe boiler relay turn off (stop_programm=1)...")
         await heating_ctrl.relay_turn_off(stop_programm=1)
@@ -345,7 +337,6 @@ app = FastAPI(
 
 @app.middleware("http")
 async def refresh_header_after_post(request: Request, call_next):
-    """Refresh header cache after POST requests to /api/* once sensors are configured."""
     response = await call_next(request)
     if (
         request.method == "POST"
@@ -358,7 +349,6 @@ async def refresh_header_after_post(request: Request, call_next):
 
 @app.middleware("http")
 async def require_sensor_setup(request: Request, call_next):
-    """Redirect to /sensors on first start until at least one indoor sensor (id >= 2) exists."""
     if not getattr(request.app.state, "sensors_ready", False):
         path = request.url.path
         if not (

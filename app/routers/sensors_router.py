@@ -243,6 +243,7 @@ async def _load_sensors_context(
     links_error_message: Optional[str] = None,
     transfer_error_message: Optional[str] = None,
     manual_error_message: Optional[str] = None,
+    branch_error_message: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Prepare template context for /sensors page."""
     ensure_street_sensor_sync()
@@ -317,6 +318,7 @@ async def _load_sensors_context(
     )
 
     branches = await branch_service.list_branches()
+    branch_has_stats = await branch_service.get_branch_stats_flags()
     calibration_readiness = await asyncio.to_thread(get_calibration_readiness_sync)
     recent_manual_readings = await asyncio.to_thread(_load_recent_manual_readings_sync, 10)
 
@@ -347,6 +349,7 @@ async def _load_sensors_context(
         "sensor_links": sensor_links,
         "link_types": [lt.value for lt in SensorLinkType],
         "branches": branches,
+        "branch_has_stats": branch_has_stats,
         "calibration_readiness": calibration_readiness,
         "min_calibration_pairs": MIN_CALIBRATION_PAIRS,
         "recent_manual_readings": recent_manual_readings,
@@ -357,6 +360,7 @@ async def _load_sensors_context(
         "links_error_message": links_error_message,
         "transfer_error_message": transfer_error_message,
         "manual_error_message": manual_error_message,
+        "branch_error_message": branch_error_message,
         **notices,
     }
 
@@ -567,6 +571,95 @@ async def save_sensors(
         api_log.warning(f"Header refresh skipped/failed after sensor save: {exc}")
 
     return RedirectResponse(url="/sensors", status_code=status.HTTP_303_SEE_OTHER)
+
+
+@router.post("/api/sensors/branches/add")
+async def add_sensor_branch(
+    request: Request,
+    templates: Jinja2Templates = Depends(get_templates),
+) -> Any:
+    """Create a new dynamic heating branch from the /sensors page."""
+    form_data = await request.form()
+    name = str(form_data.get("name", "")).strip()
+    raw_weight = str(form_data.get("heat_weight", "1.0")).strip() or "1.0"
+    is_active = str(form_data.get("is_active", "1")).strip() in ("1", "true", "on")
+
+    try:
+        weight = float(raw_weight)
+        await branch_service.create_branch(
+            name=name, heat_weight=weight, is_active=is_active
+        )
+    except ValueError as exc:
+        context = await _load_sensors_context(
+            request, branch_error_message=str(exc)
+        )
+        return templates.TemplateResponse(
+            request=request,
+            name=get_template_path("sensors.html", request),
+            context=context,
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+
+    return RedirectResponse(
+        url="/sensors#branchesSection", status_code=status.HTTP_303_SEE_OTHER
+    )
+
+
+@router.post("/api/sensors/branches/{branch_id}/update")
+async def update_sensor_branch(
+    branch_id: int,
+    request: Request,
+    templates: Jinja2Templates = Depends(get_templates),
+) -> Any:
+    """Update heating branch name and weight from the /sensors page."""
+    form_data = await request.form()
+    name = str(form_data.get("name", "")).strip()
+    raw_weight = str(form_data.get("heat_weight", "1.0")).strip() or "1.0"
+
+    try:
+        weight = float(raw_weight)
+        await branch_service.update_branch(
+            branch_id, name=name, heat_weight=weight
+        )
+    except ValueError as exc:
+        context = await _load_sensors_context(
+            request, branch_error_message=str(exc)
+        )
+        return templates.TemplateResponse(
+            request=request,
+            name=get_template_path("sensors.html", request),
+            context=context,
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+
+    return RedirectResponse(
+        url="/sensors#branchesSection", status_code=status.HTTP_303_SEE_OTHER
+    )
+
+
+@router.post("/api/sensors/branches/{branch_id}/delete")
+async def delete_sensor_branch(
+    branch_id: int,
+    request: Request,
+    templates: Jinja2Templates = Depends(get_templates),
+) -> Any:
+    """Delete a heating branch from /sensors ONLY if no accumulated stats exist."""
+    try:
+        await branch_service.delete_branch(branch_id)
+    except ValueError as exc:
+        context = await _load_sensors_context(
+            request, branch_error_message=str(exc)
+        )
+        return templates.TemplateResponse(
+            request=request,
+            name=get_template_path("sensors.html", request),
+            context=context,
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+
+    return RedirectResponse(
+        url="/sensors#branchesSection", status_code=status.HTTP_303_SEE_OTHER
+    )
 
 
 @router.post("/api/sensors/links/save")

@@ -119,10 +119,9 @@ a.status{text-decoration:none}
 .warn-icon{display:none;width:.75rem;height:.75rem;vertical-align:-1px;margin-right:.125rem}
 .floor[data-zone="critical"] .warn-icon{display:inline}
 
-/* [hidden] должен побеждать display:flex/grid у компонентов */
 [hidden]{display:none!important}
 
-/* Cycle errors */
+/* Cycle errors and notices */
 .errors{display:flex;flex-direction:column;gap:.3125rem}
 .error-item{display:flex;align-items:flex-start;gap:.5rem;background:var(--bad-bg);
   border:1px solid var(--bad-line);border-radius:.625rem;padding:.5rem .625rem;
@@ -130,6 +129,9 @@ a.status{text-decoration:none}
 .error-item .i{width:1.125rem;height:1.125rem;color:var(--bad-text)}
 .error-item.warning{background:var(--warn-bg);border-color:var(--warn-line);color:var(--warn-msg)}
 .error-item.warning .i{color:var(--warn-text)}
+.notice-item{display:flex;align-items:flex-start;gap:.5rem;background:var(--ok-bg);
+  border:1px solid var(--ok-line);border-radius:.625rem;padding:.5rem .625rem;
+  font-size:.8125rem;color:var(--ok-text)}
 
 /* Page heading */
 .page-head{display:flex;align-items:baseline;justify-content:space-between;padding:0 .25rem}
@@ -145,12 +147,28 @@ table.t th:nth-child(2),table.t th:nth-child(5){width:18%}
 table.t th:nth-child(3){width:18%}
 table.t th:nth-child(4){width:20%}
 
-/* Forecast calculation (recommendation, not live state) */
+/* Forecast calculation */
 .duo{display:grid;grid-template-columns:1fr 1fr;gap:.3125rem}
 .pill{display:inline-block;margin-top:.25rem;border-radius:.5rem;padding:.125rem .5rem;font-size:.75rem}
 .pill.yes{background:var(--ok-bg);color:var(--ok-text);font-weight:500}
 .pill.heat-yes{background:var(--heat-bg);color:var(--heat-text);font-weight:500}
 .pill.no{background:var(--idle-bg);color:var(--accent-soft);padding:.125rem .625rem}
+
+/* Calibration & Heating Branches */
+.cal-meta,.branch-bar{display:flex;flex-wrap:wrap;gap:.25rem}
+.cal-pill,.branch-tag{display:inline-block;border-radius:.5rem;padding:.125rem .4375rem;
+  font-size:.6875rem;background:var(--idle-bg);color:var(--accent-soft)}
+.cal-pill.ok,.branch-tag.on{background:var(--ok-bg);color:var(--ok-text)}
+.branch-tag.off{background:var(--idle-bg);color:var(--label)}
+.branch-row{display:flex;flex-direction:column;gap:.25rem;padding:.375rem;border-radius:.5rem;
+  background:var(--inner);border:1px solid var(--line)}
+.branch-edit,.branch-actions{display:flex;align-items:center;gap:.3125rem;flex-wrap:wrap}
+.branch-edit .inp{flex:1 1 8rem}
+.branch-edit .branch-w{flex:0 0 4.5rem}
+.branch-add{margin-top:.25rem}
+.branch-toggle-row{display:flex;align-items:center;justify-content:space-between;gap:.5rem;
+  padding:.375rem .5rem;border-radius:.5rem;background:var(--inner);border:1px solid var(--line)}
+.branch-toggle-name{font-size:.8125rem;font-weight:500}
 
 /* Batteries */
 .volts{display:flex;flex-wrap:wrap;justify-content:space-between;gap:.25rem .75rem;font-size:.75rem;margin-top:.125rem}
@@ -167,7 +185,7 @@ table.t th:nth-child(4){width:20%}
 .text-red{color:var(--bad-text)}
 .text-amber{color:var(--heat-text)}
 
-/* Action buttons (btn-* classes supplied by router) */
+/* Action buttons */
 .btn-row{display:grid;grid-template-columns:1fr 1fr;gap:.3125rem}
 .btn-row form{margin:0}
 .btn{display:flex;align-items:center;justify-content:center;gap:.375rem;width:100%;
@@ -294,7 +312,7 @@ pre.log{margin-top:.375rem;padding:.5rem;background:var(--inner);color:var(--tex
 .err-code{font-size:3rem;font-weight:500;line-height:1}
 .err-title{font-size:1rem;font-weight:500}
 
-/* Drawer menu: overlay on narrow screens, fixed left column on desktop */
+/* Drawer menu */
 .drawer{position:fixed;inset:0;display:none;z-index:10}
 body.menu-open .drawer{display:block}
 .drawer-bg{position:absolute;inset:0;background:rgba(0,0,0,.55)}
@@ -330,7 +348,7 @@ body.menu-open .drawer{display:block}
   body.menu-open{padding-left:calc(var(--drawer) + .375rem)}
 }
 
-/* Desktop: same single-column layout, larger scale */
+/* Desktop */
 @media (min-width:1000px){
   html{font-size:20px}
   :root{--drawer:16rem}
@@ -341,12 +359,7 @@ body.menu-open .drawer{display:block}
   .floor{transition:background .2s,border-color .2s}
 }
 
-/* Добавьте/обновите секцию / Graphs / в конце static/css/web.css (после строк .graph-img) */
-
-/* Graphs */
-.field.wide{grid-column:1 / -1}
-.btn-ghost{background:var(--idle-bg);color:var(--accent-soft)}
-.graph-img{display:block;width:100%;height:auto;border-radius:.5rem}
+/* Graphs (continued) */
 .graph-presets{display:grid;grid-template-columns:repeat(4,1fr);gap:.3125rem}
 .graph-toolbar{display:flex;align-items:center;justify-content:space-between;gap:.375rem;flex-wrap:wrap}
 .graph-mode-group{display:flex;gap:.25rem}

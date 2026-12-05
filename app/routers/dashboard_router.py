@@ -13,6 +13,7 @@ from app.core.languages import t
 from app.db import crud as db
 from app.dependencies import get_template_path, get_templates
 from app.schemas.settings_schema import SystemSettingsUpdate
+from app.services import branch_service
 from app.services.climate_service import (
     calculate_climate_metrics,
     get_cycle_climate_metrics_async,
@@ -130,7 +131,7 @@ async def get_index(
     request: Request,
     templates: Jinja2Templates = Depends(get_templates),
 ) -> Any:
-    """Render main climate dashboard with dynamic active sensors and cycle forecasts."""
+    """Render main climate dashboard with dynamic active sensors, heating branches, and forecasts."""
     api_log.info("GET / -> opening main dashboard page")
     sys_settings = None
 
@@ -160,6 +161,7 @@ async def get_index(
             )
 
         active_sensors = await _load_active_sensors()
+        branches = await branch_service.list_branches()
         metrics = await get_cycle_climate_metrics_async(
             sensor_data=latest_sensor,
             sys_settings=sys_settings,
@@ -173,7 +175,6 @@ async def get_index(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
 
-        # Build rows for ALL active sensors (enabled=1) for the main sensor list.
         sensor_rows: List[Dict[str, Any]] = []
         battery_sensors: List[Dict[str, Any]] = []
         vent_forecast_rows: List[Dict[str, Any]] = []
@@ -282,6 +283,7 @@ async def get_index(
             "max_rh": target_rh,
             "sensor_rows": sensor_rows,
             "battery_sensors": battery_sensors,
+            "branches": branches,
             "vent_forecast_rows": vent_forecast_rows,
             "heat_forecast_rows": heat_forecast_rows,
             "vent_status": vent_status,
@@ -364,13 +366,11 @@ async def get_ventilation_page(
     vent_after: Optional[Dict[str, Any]] = None
 
     if latest_vent and latest_vent.get("status_ventilation"):
-        # Active ventilation: compare start record against current cycle.
         vent_active = True
         vent_before = await _load_sensor_row_by_id(latest_vent.get("id"))
         vent_after = latest_sensor
         card_title = t("vent.card_cycle")
     elif latest_vent:
-        # Stopped ventilation: show latest completed cycle history.
         vent_active = False
         start_id = latest_vent.get("id")
         stop_plus = latest_vent.get("stop_vent_plus") or 0
@@ -380,7 +380,6 @@ async def get_ventilation_page(
         start_label = vent_before.get("timestamp") if vent_before else "—"
         card_title = t("vent.card_history", ts=start_label)
     else:
-        # Ventilation has never been started yet.
         vent_active = False
         vent_after = latest_sensor
         card_title = t("vent.card_never")
@@ -407,7 +406,6 @@ async def get_ventilation_page(
         )
         vent_difference_time = "—"
 
-    # Only climate-role sensors (temperature / humidity / temperature_humidity) appear here.
     vent_comparison_rows: List[Dict[str, Any]] = []
     vent_initial_rows: List[Dict[str, Any]] = []
 
@@ -595,4 +593,3 @@ async def stop_ventilation():
 
     await _cleanup_zero_or_stale_ventilation(keep_active_id=None)
     return RedirectResponse(url="/ventilation", status_code=status.HTTP_303_SEE_OTHER)
-
