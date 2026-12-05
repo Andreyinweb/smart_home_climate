@@ -25,7 +25,7 @@ async def get_gas_page(
     templates: Jinja2Templates = Depends(get_templates),
     service: GasEngineService = Depends(),
 ) -> Any:
-    """Render the gas summary cards and meter reading form."""
+    """Render the gas summary cards, branch analytics, and meter reading form."""
     context = await service.get_gas_page_context()
     return templates.TemplateResponse(
         request=request,
@@ -109,11 +109,10 @@ async def get_gas_table_page(
     templates: Jinja2Templates = Depends(get_templates),
     service: GasEngineService = Depends(),
 ) -> Any:
-    """Render full 22-column latest record from gas_table."""
+    """Render full 22-column latest record from gas_table and branch K_i breakdown."""
     context = await service.get_gas_table_context()
     return templates.TemplateResponse(
         request=request,
         name=get_template_path("gas_table.html", request),
         context=context,
     )
-

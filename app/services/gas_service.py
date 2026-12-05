@@ -3,9 +3,15 @@
 import asyncio
 import calendar
 import logging
+import math
 import sqlite3
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
+
+try:
+    import numpy as np
+except ImportError:
+    np = None  # Pure-Python linear solver fallback is used when NumPy is absent.
 
 from app.core.config import settings
 from app.core.db_settings import get_settings_db
@@ -14,14 +20,124 @@ from app.db.connection import get_db_connection
 import app.db.crud as db
 from app.db import queries
 from app.schemas.gas_schema import GasUpdateInputSchema
+from app.services.branch_service import (
+    list_branches_sync,
+    parse_active_branches_json,
+)
 
 api_log = logging.getLogger("api_app.services.gas")
 
 _DATETIME_FORMAT = "%Y-%m-%d %H:%M:%S"
+_MIN_INTERVAL_DELTA_T = 1.0
+_FACTOR_MIN = 0.25
+_FACTOR_MAX = 4.0
+
+
+def _solve_nonnegative_ridge(
+    x_rows: List[List[float]],
+    y_vals: List[float],
+    prior: List[float],
+    reg: float = 1e-4,
+) -> List[float]:
+    """
+    Solve min_{k >= 0} ||X k - y||^2 + reg * ||k - prior||^2.
+    Uses NumPy if available, otherwise pure-Python Gaussian elimination + NNLS coordinate projection.
+    """
+    m = len(prior)
+    if m == 0:
+        return []
+    if not x_rows or not y_vals:
+        return [max(0.0, float(p)) for p in prior]
+
+    if np is not None:
+        x_arr = np.asarray(x_rows, dtype=float)
+        y_arr = np.asarray(y_vals, dtype=float)
+        p_arr = np.asarray(prior, dtype=float)
+        ata = x_arr.T @ x_arr + reg * np.eye(m, dtype=float)
+        aty = x_arr.T @ y_arr + reg * p_arr
+        try:
+            k_arr = np.linalg.solve(ata, aty)
+        except np.linalg.LinAlgError:
+            k_arr, *_ = np.linalg.lstsq(ata, aty, rcond=None)
+        if np.all(k_arr >= 0.0):
+            return [max(0.0, float(v)) for v in k_arr.tolist()]
+
+        # Projected coordinate descent for guaranteed non-negativity.
+        k = np.maximum(0.0, k_arr).astype(float)
+        diag = np.diag(ata)
+        for _ in range(200):
+            max_step = 0.0
+            for j in range(m):
+                d = float(diag[j])
+                if d <= 1e-12:
+                    continue
+                r = float(aty[j] - (ata[j, :] @ k - d * k[j]))
+                new_val = max(0.0, r / d)
+                max_step = max(max_step, abs(new_val - float(k[j])))
+                k[j] = new_val
+            if max_step < 1e-8:
+                break
+        return [max(0.0, float(v)) for v in k.tolist()]
+
+    # Pure-Python normal equations: (X^T X + reg * I) k = X^T y + reg * prior.
+    ata = [[0.0] * m for _ in range(m)]
+    aty = [0.0] * m
+    for row, y in zip(x_rows, y_vals):
+        for i in range(m):
+            ri = float(row[i])
+            aty[i] += ri * float(y)
+            for j in range(m):
+                ata[i][j] += ri * float(row[j])
+    for i in range(m):
+        ata[i][i] += reg
+        aty[i] += reg * float(prior[i])
+
+    # Gaussian elimination with partial pivoting.
+    aug = [ata[i][:] + [aty[i]] for i in range(m)]
+    solved_ok = True
+    for col in range(m):
+        piv = max(range(col, m), key=lambda r: abs(aug[r][col]))
+        if abs(aug[piv][col]) < 1e-12:
+            solved_ok = False
+            break
+        if piv != col:
+            aug[col], aug[piv] = aug[piv], aug[col]
+        div = aug[col][col]
+        for j in range(col, m + 1):
+            aug[col][j] /= div
+        for r in range(m):
+            if r == col or aug[r][col] == 0.0:
+                continue
+            factor = aug[r][col]
+            for j in range(col, m + 1):
+                aug[r][j] -= factor * aug[col][j]
+
+    if solved_ok:
+        k_vec = [aug[i][m] for i in range(m)]
+        if all(v >= 0.0 and math.isfinite(v) for v in k_vec):
+            return [max(0.0, v) for v in k_vec]
+        k_vec = [max(0.0, v) if math.isfinite(v) else max(0.0, prior[i]) for i, v in enumerate(k_vec)]
+    else:
+        k_vec = [max(0.0, float(p)) for p in prior]
+
+    # Projected coordinate descent ensuring exact constrained minimum k >= 0.
+    for _ in range(250):
+        max_step = 0.0
+        for j in range(m):
+            d = ata[j][j]
+            if d <= 1e-12:
+                continue
+            dot_other = sum(ata[j][l] * k_vec[l] for l in range(m) if l != j)
+            new_val = max(0.0, (aty[j] - dot_other) / d)
+            max_step = max(max_step, abs(new_val - k_vec[j]))
+            k_vec[j] = new_val
+        if max_step < 1e-8:
+            break
+    return [max(0.0, float(v)) for v in k_vec]
 
 
 class GasEngineService:
-    """Service for gas consumption calculation, interval analytics, and persistence."""
+    """Service for gas consumption calculation, branch heat-loss analytics, and persistence."""
 
     @staticmethod
     def _parse_dt(timestamp_str: str) -> Optional[datetime]:
@@ -75,10 +191,10 @@ class GasEngineService:
         conn: sqlite3.Connection,
     ) -> Tuple[Optional[int], Optional[int]]:
         """
-        Resolve street and indoor temperature sensor IDs from name_sensor and heating_table.
+        Resolve street and primary living-zone indoor temperature sensor IDs.
 
-        Indoor sensor comes from heating_table.name_id_temp when configured and enabled,
-        with role-based fallback ('temperature' -> 'temperature_humidity' -> id=2 -> first indoor).
+        Indoor sensor stays strictly anchored to heating_table.name_id_temp when configured
+        and enabled, with role-based fallback ('temperature' -> 'temperature_humidity' -> id=2 -> first indoor).
         """
         sensors = db.get_sync(
             "name_sensor",
@@ -156,6 +272,231 @@ class GasEngineService:
 
         return round(float(val), 2) if val is not None else None
 
+    @staticmethod
+    def _interval_branch_shares_sync(
+        conn: sqlite3.Connection,
+        prev_id: int,
+        cur_id: int,
+        branches: List[Dict[str, Any]],
+        has_history_table: bool,
+    ) -> Dict[int, float]:
+        """
+        Compute active share f_i in [0, 1] for each branch over cycles (prev_id, cur_id].
+        Falls back to current is_active state if no heating_branch_history rows exist in range.
+        """
+        if not has_history_table:
+            return {
+                int(b["id"]): (1.0 if b.get("is_active") else 0.0) for b in branches
+            }
+
+        try:
+            hist_rows = db.query_sync(
+                queries.BRANCH_HISTORY_INTERVAL,
+                (int(prev_id), int(cur_id)),
+                conn=conn,
+                log_to_api=False,
+            )
+        except sqlite3.OperationalError:
+            hist_rows = []
+
+        if not hist_rows:
+            return {
+                int(b["id"]): (1.0 if b.get("is_active") else 0.0) for b in branches
+            }
+
+        total = float(len(hist_rows))
+        counts: Dict[int, int] = {int(b["id"]): 0 for b in branches}
+        for hr in hist_rows:
+            active_set: Set[int] = parse_active_branches_json(hr.get("active_branches"))
+            for bid in active_set:
+                if bid in counts:
+                    counts[bid] += 1
+        return {bid: cnt / total for bid, cnt in counts.items()}
+
+    @classmethod
+    def fit_branch_loss_coeffs_sync(
+        cls,
+        conn: sqlite3.Connection,
+    ) -> List[Dict[str, Any]]:
+        """
+        Fit per-branch heat-loss coefficients K_i (m3 / (day * C)) from historical
+        gas intervals and heating_branch_history, persist loss_coeff_k to heating_branches
+        when valid intervals exist, and return branch analytics dicts.
+
+        Returns [] when heating_branches is empty.
+        """
+        branches = list_branches_sync(conn=conn)
+        if not branches:
+            return []
+
+        branch_ids = [int(b["id"]) for b in branches]
+        tables = {
+            r["name"]
+            for r in db.query_sync(
+                "SELECT name FROM sqlite_master WHERE type='table';", conn=conn
+            )
+        }
+        has_hist = "heating_branch_history" in tables
+
+        gas_rows: List[Dict[str, Any]] = []
+        if "gas_table" in tables:
+            gas_rows = db.query_sync(
+                "SELECT id, timestamp, gas_interval_day, delta_T_interval "
+                "FROM gas_table ORDER BY timestamp ASC, id ASC;",
+                conn=conn,
+            )
+
+        x_rows: List[List[float]] = []
+        y_vals: List[float] = []
+        shares_sum: Dict[int, float] = {bid: 0.0 for bid in branch_ids}
+
+        for prev_row, cur_row in zip(gas_rows, gas_rows[1:]):
+            g_day = cur_row.get("gas_interval_day")
+            dt_int = cur_row.get("delta_T_interval")
+            if g_day is None or dt_int is None:
+                continue
+            try:
+                g_day_f = float(g_day)
+                dt_f = float(dt_int)
+            except (TypeError, ValueError):
+                continue
+            if g_day_f <= 0.0 or dt_f < _MIN_INTERVAL_DELTA_T:
+                continue
+
+            shares = cls._interval_branch_shares_sync(
+                conn,
+                int(prev_row["id"]),
+                int(cur_row["id"]),
+                branches,
+                has_hist,
+            )
+            vec = [float(shares.get(bid, 0.0)) for bid in branch_ids]
+            if sum(vec) <= 1e-9:
+                continue
+
+            for bid, fval in zip(branch_ids, vec):
+                shares_sum[bid] += fval
+            x_rows.append(vec)
+            y_vals.append(g_day_f / dt_f)
+
+        n_samples = len(x_rows)
+        if n_samples == 0:
+            return [
+                {
+                    "id": int(b["id"]),
+                    "name": b["name"],
+                    "is_active": bool(b.get("is_active")),
+                    "heat_weight": float(b.get("heat_weight", 1.0)),
+                    "loss_coeff_k": b.get("loss_coeff_k"),
+                    "active_share": 1.0 if b.get("is_active") else 0.0,
+                }
+                for b in branches
+            ]
+
+        y_mean = sum(y_vals) / n_samples
+        weights = [max(0.01, float(b.get("heat_weight", 1.0) or 1.0)) for b in branches]
+        mean_eff_weight = sum(
+            w * (shares_sum[bid] / n_samples) for bid, w in zip(branch_ids, weights)
+        )
+        scale = y_mean / mean_eff_weight if mean_eff_weight > 1e-9 else (y_mean / sum(weights))
+        prior = [max(0.0, w * scale) for w in weights]
+
+        reg = 1e-4 if n_samples >= len(branches) else 1e-2
+        fitted_k = _solve_nonnegative_ridge(x_rows, y_vals, prior, reg=reg)
+
+        now_str = datetime.now().strftime(_DATETIME_FORMAT)
+        analytics: List[Dict[str, Any]] = []
+        for b, k_val in zip(branches, fitted_k):
+            bid = int(b["id"])
+            k_rounded = round(float(k_val), 4)
+            db.query_sync(
+                "UPDATE heating_branches SET loss_coeff_k = ?, updated_at = ? WHERE id = ?;",
+                (k_rounded, now_str, bid),
+                conn=conn,
+            )
+            analytics.append(
+                {
+                    "id": bid,
+                    "name": b["name"],
+                    "is_active": bool(b.get("is_active")),
+                    "heat_weight": float(b.get("heat_weight", 1.0)),
+                    "loss_coeff_k": k_rounded,
+                    "active_share": round(shares_sum[bid] / n_samples, 3),
+                }
+            )
+
+        return analytics
+
+    @classmethod
+    def compute_branch_forecast_adjustment_sync(
+        cls,
+        conn: sqlite3.Connection,
+        analytics: Optional[List[Dict[str, Any]]] = None,
+    ) -> Tuple[float, Optional[float]]:
+        """
+        Compute (forecast_factor, total_active_k) comparing currently active branches'
+        sum(K_i) against the average historical active Σ(share_i * K_i).
+        Returns (1.0, None) when no fitted branch model exists.
+        """
+        if analytics is None:
+            branches = list_branches_sync(conn=conn)
+            if not branches:
+                return 1.0, None
+            hist_counts: Dict[int, int] = {int(b["id"]): 0 for b in branches}
+            hist_total = 0
+            try:
+                hist_rows = db.query_sync(
+                    "SELECT active_branches FROM heating_branch_history WHERE active_branches IS NOT NULL;",
+                    conn=conn,
+                )
+                for hr in hist_rows:
+                    hist_total += 1
+                    active_set = parse_active_branches_json(hr.get("active_branches"))
+                    for bid in active_set:
+                        if bid in hist_counts:
+                            hist_counts[bid] += 1
+            except sqlite3.OperationalError:
+                hist_total = 0
+
+            analytics = [
+                {
+                    "id": int(b["id"]),
+                    "name": b["name"],
+                    "is_active": bool(b.get("is_active")),
+                    "heat_weight": float(b.get("heat_weight", 1.0)),
+                    "loss_coeff_k": b.get("loss_coeff_k"),
+                    "active_share": (
+                        round(hist_counts[int(b["id"])] / hist_total, 4)
+                        if hist_total > 0
+                        else (1.0 if b.get("is_active") else 0.0)
+                    ),
+                }
+                for b in branches
+            ]
+
+        fitted = [a for a in analytics if a.get("loss_coeff_k") is not None]
+        if not fitted:
+            return 1.0, None
+
+        total_active_k = round(
+            sum(
+                float(a["loss_coeff_k"])
+                for a in fitted
+                if a.get("is_active")
+            ),
+            4,
+        )
+        baseline_k = sum(
+            float(a["loss_coeff_k"]) * float(a.get("active_share") or 0.0)
+            for a in fitted
+        )
+        if baseline_k <= 1e-6:
+            return 1.0, total_active_k
+
+        raw_factor = total_active_k / baseline_k
+        factor = round(min(_FACTOR_MAX, max(_FACTOR_MIN, raw_factor)), 3)
+        return factor, total_active_k
+
     @classmethod
     def calculate_full_record(
         cls,
@@ -172,6 +513,7 @@ class GasEngineService:
         prev_timestamp_str: Optional[str] = None,
         interval_street_temp: Optional[float] = None,
         interval_indoor_temp: Optional[float] = None,
+        branch_forecast_factor: float = 1.0,
     ) -> Dict[str, Any]:
         """Calculate all 22 columns of a gas_table record."""
         days_in_month = cls.get_days_in_month(timestamp_str)
@@ -203,7 +545,16 @@ class GasEngineService:
             coefficient_gas = 0.0
 
         cost_of_gas = round(gas_difference * price_gas, 2)
-        gas_forecast = round(gas_per_month + hot_water_per_month, 2)
+
+        total_month_hours = float(days_in_month * 24)
+        remaining_hours = max(0.0, total_month_hours - hours_passed)
+        if abs(branch_forecast_factor - 1.0) > 1e-6 and hours_passed > 0:
+            elapsed_heating = gas_per_hour * min(hours_passed, total_month_hours)
+            remaining_heating = gas_per_hour * remaining_hours * branch_forecast_factor
+            projected_heating = elapsed_heating + remaining_heating
+            gas_forecast = round(projected_heating + hot_water_per_month, 2)
+        else:
+            gas_forecast = round(gas_per_month + hot_water_per_month, 2)
         projected_price = round(gas_forecast * price_gas, 2)
 
         # Interval metrics against previous gas_table record (remain None for first record).
@@ -263,8 +614,25 @@ class GasEngineService:
             "projected_price": projected_price,
         }
 
+    def _load_branch_analytics_sync(self) -> Dict[str, Any]:
+        with get_db_connection() as conn:
+            analytics = self.fit_branch_loss_coeffs_sync(conn)
+            factor, total_active_k = self.compute_branch_forecast_adjustment_sync(
+                conn, analytics=analytics
+            )
+            return {
+                "branch_analytics": analytics,
+                "total_active_k": total_active_k,
+                "branch_forecast_factor": factor,
+                "branch_forecast_note": (
+                    t("gas.branch_forecast_note", factor=f"{factor:.2f}")
+                    if analytics and total_active_k is not None and abs(factor - 1.0) > 1e-3
+                    else None
+                ),
+            }
+
     async def get_gas_page_context(self, error: Optional[str] = None) -> Dict[str, Any]:
-        """Prepare context for the /gas page (4 monthly KPI cards and input form)."""
+        """Prepare context for the /gas page (4 monthly KPI cards, form, and branch analytics)."""
         sys_settings = await get_settings_db(log_to_api=True)
         website_return_time = getattr(
             sys_settings, "website_return_time", settings.website_return_time
@@ -322,6 +690,8 @@ class GasEngineService:
 
             cost_display = f"{cost_val:.2f}" if cost_val is not None else "0.00"
 
+        branch_info = await asyncio.to_thread(self._load_branch_analytics_sync)
+
         return {
             "website_return_time": website_return_time,
             "current_gas": gas_display,
@@ -332,6 +702,7 @@ class GasEngineService:
             "cost_of_gas": cost_display,
             "timestamp": timestamp_val,
             "error": error,
+            **branch_info,
         }
 
     def _update_gas_meter_sync(
@@ -340,7 +711,7 @@ class GasEngineService:
         price_gas: float,
         hot_water_per_hour: float,
     ) -> Dict[str, Any]:
-        """Validate, compute monthly + interval fields, and persist atomically."""
+        """Validate, compute monthly + interval fields, fit branch K_i, and persist atomically."""
         gas_meter = input_dto.gas_meter
         start_of_month_input = input_dto.start_of_month_gas_meter
         config_start_gas = float(getattr(settings, "start_of_month_gas_meter", 0.0) or 0.0)
@@ -564,6 +935,35 @@ class GasEngineService:
                 "gas_table", [record_to_write], pk_col="id", conn=conn, log_to_api=True
             )
 
+            # Re-fit per-branch K_i with the new interval and adjust forecast if branches are active.
+            analytics = self.fit_branch_loss_coeffs_sync(conn)
+            factor, _ = self.compute_branch_forecast_adjustment_sync(
+                conn, analytics=analytics
+            )
+            if abs(factor - 1.0) > 1e-6:
+                record_to_write = self.calculate_full_record(
+                    record_id=sensor_id,
+                    timestamp_str=timestamp_str,
+                    gas_meter=gas_meter,
+                    start_of_month_gas_meter=start_gas,
+                    price_gas=price_gas,
+                    hot_water_per_hour=hot_water_per_hour,
+                    avg_street_temp=avg_street_temp,
+                    avg_indoor_temp=avg_indoor_temp,
+                    prev_gas_meter=prev_meter,
+                    prev_timestamp_str=prev_ts,
+                    interval_street_temp=int_street_temp,
+                    interval_indoor_temp=int_indoor_temp,
+                    branch_forecast_factor=factor,
+                )
+                db.upsert_sync(
+                    "gas_table",
+                    [record_to_write],
+                    pk_col="id",
+                    conn=conn,
+                    log_to_api=True,
+                )
+
         api_log.info(
             "Updated and calculated gas meter: %.3f m3 (id=%s, indoor_sensor=%s)",
             gas_meter,
@@ -588,7 +988,7 @@ class GasEngineService:
         )
 
     async def get_gas_table_context(self) -> Dict[str, Any]:
-        """Prepare context for the /gas/table page (latest full 22-column record)."""
+        """Prepare context for the /gas/table page (latest full 22-column record + branch K_i)."""
         sys_settings = await get_settings_db(log_to_api=True)
         website_return_time = getattr(
             sys_settings, "website_return_time", settings.website_return_time
@@ -597,9 +997,10 @@ class GasEngineService:
         latest_gas_rows = await db.get("gas_table", log_to_api=True)
         latest_gas = latest_gas_rows[0] if latest_gas_rows else None
         gas_data = dict(latest_gas) if latest_gas else {}
+        branch_info = await asyncio.to_thread(self._load_branch_analytics_sync)
 
         return {
             "website_return_time": website_return_time,
             "gas_data": gas_data,
+            **branch_info,
         }
-

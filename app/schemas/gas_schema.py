@@ -1,7 +1,7 @@
 # app/schemas/gas_schema.py
 
 import math
-from typing import Optional
+from typing import Any, List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -62,6 +62,17 @@ class GasRecordSchema(BaseModel):
     projected_price: Optional[float] = None
 
 
+class BranchHeatLossMetric(BaseModel):
+    """Per-branch heat-loss coefficient summary for gas analytics."""
+
+    id: int
+    name: str
+    is_active: bool = True
+    heat_weight: float = 1.0
+    loss_coeff_k: Optional[float] = None
+    active_share: Optional[float] = None
+
+
 class GasPageContextSchema(BaseModel):
     """Template context model for the /gas summary and input page."""
 
@@ -74,4 +85,6 @@ class GasPageContextSchema(BaseModel):
     cost_of_gas: str = "0.00"
     timestamp: str = "—"
     error: Optional[str] = None
-
+    branch_analytics: List[Any] = Field(default_factory=list)
+    total_active_k: Optional[float] = None
+    branch_forecast_note: Optional[str] = None

@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional
 from app.core.config import settings
 from app.core.db_settings import get_settings_db
 import app.db.crud as db
+from app.services.branch_service import get_active_branches_json_sync
 
 logger = logging.getLogger("climat_app.heating_controller")
 
@@ -63,11 +64,8 @@ class HeatingController:
         )
         self._lock = asyncio.Lock()
 
-    # --- Low-level USB relay helpers ---
-
     @staticmethod
     def _check_dependency() -> None:
-        """Verify that 'usbrelay' is available in system PATH."""
         if shutil.which("usbrelay") is None:
             raise RelayDependencyError(
                 "Utility 'usbrelay' was not found in system PATH. "
@@ -75,15 +73,12 @@ class HeatingController:
             )
 
     def _to_physical(self, state: bool) -> int:
-        """Map logical heating state (True=ON) to physical relay bit (0 or 1)."""
         return (0 if state else 1) if self.inverted else (1 if state else 0)
 
     def _to_logical(self, physical_val: int) -> bool:
-        """Map physical relay bit (0 or 1) to logical heating state."""
         return physical_val == 0 if self.inverted else physical_val == 1
 
     def _exec_usbrelay_sync(self, args: list[str]) -> subprocess.CompletedProcess:
-        """Execute 'usbrelay' synchronously."""
         return subprocess.run(
             ["usbrelay", *args],
             capture_output=True,
@@ -93,7 +88,6 @@ class HeatingController:
         )
 
     async def get_relay_state(self) -> bool:
-        """Read current logical boiler relay state (True=ON, False=OFF)."""
         try:
             result = await asyncio.to_thread(self._exec_usbrelay_sync, [])
         except subprocess.TimeoutExpired as e:
@@ -127,7 +121,6 @@ class HeatingController:
         )
 
     async def set_relay_state(self, state: bool) -> bool:
-        """Set logical relay state with retries on transient USB errors."""
         physical_val = self._to_physical(state)
         arg = f"{self.relay_id}={physical_val}"
         last_exc: Optional[Exception] = None
@@ -178,7 +171,6 @@ class HeatingController:
         raise RelayExecutionError(msg)
 
     async def _relay_turn_on(self, min_off_interval: int = 180) -> bool:
-        """Turn boiler relay ON while enforcing minimum off-time protection."""
         rows = await db.get("relay_table", pk=1, pk_col="id", log_to_api=False)
         record = rows[0] if rows else None
         now = datetime.now()
@@ -227,12 +219,6 @@ class HeatingController:
     async def relay_turn_off(
         self, stop_programm: int = 0, min_on_interval: int = 180
     ) -> bool:
-        """
-        Turn boiler relay OFF.
-
-        When stop_programm == 0, enforces minimum run time (180s).
-        When stop_programm != 0, performs an immediate forced turn-off without delay checks.
-        """
         now = datetime.now()
         now_str = now.strftime("%Y-%m-%d %H:%M:%S")
         rows = await db.get("relay_table", pk=1, pk_col="id", log_to_api=False)
@@ -281,7 +267,6 @@ class HeatingController:
         return False
 
     async def verification_relay(self) -> None:
-        """Verify and synchronize physical USB relay state with heating_table."""
         async with self._lock:
             try:
                 rows = await db.get(
@@ -330,11 +315,8 @@ class HeatingController:
                     },
                 )
 
-    # --- High-level heating cycle control ---
-
     @staticmethod
     async def _resolve_main_temp_sensor_id() -> Optional[int]:
-        """Resolve primary indoor temperature sensor id from name_sensor when not provided."""
         sensors = await db.get(
             "name_sensor",
             where={"enabled": 1},
@@ -358,10 +340,6 @@ class HeatingController:
     async def _cleanup_zero_or_stale_history(
         keep_active_id: Optional[int] = None,
     ) -> None:
-        """
-        Remove closed zero-length cycles (stop_heat_plus <= 0) and stale unclosed
-        zero-length rows left behind by crashes or forced relay shutdowns.
-        """
         recent_rows = await db.get(
             "history_of_heating",
             order_col="id",
@@ -391,10 +369,7 @@ class HeatingController:
             )
 
     async def start(self, is_automation: bool = False) -> Optional[bool]:
-        """
-        Start heating cycle (manual or automatic).
-        Returns None if another operation already holds the controller lock.
-        """
+        """Start heating cycle (manual or automatic) and record active branches."""
         if self._lock.locked():
             logger.warning(
                 "[start] Operation already in progress. Request rejected.",
@@ -442,6 +417,8 @@ class HeatingController:
                 return False
 
             await self._cleanup_zero_or_stale_history(keep_active_id=None)
+            active_branches_json = await asyncio.to_thread(get_active_branches_json_sync)
+
             await db.upsert(
                 "heating_table",
                 [{"id": 1, "status_heating": True}],
@@ -457,6 +434,7 @@ class HeatingController:
                         "stop_heat_plus": 0,
                         "automation_start": is_automation,
                         "automation_stop": False,
+                        "active_branches": active_branches_json,
                     }
                 ],
                 pk_col="id",
@@ -464,18 +442,14 @@ class HeatingController:
             )
 
             logger.info(
-                f"[start] Heating cycle started in DB: sensor_id={latest_sensor['id']}"
+                f"[start] Heating cycle started in DB: sensor_id={latest_sensor['id']}, active_branches={active_branches_json}"
             )
             return True
 
     async def stop(
         self, is_automation: bool = False, stop_forcibly: int = 0
     ) -> Optional[bool]:
-        """
-        Stop heating cycle (manual, automatic, or forced emergency shutdown).
-        Deletes the history row when stop_heat_plus <= 0 (no completed polling cycle).
-        Returns None if another operation already holds the controller lock.
-        """
+        """Stop heating cycle and preserve recorded active_branches in history_of_heating."""
         if self._lock.locked():
             logger.warning(
                 "[stop] Operation already in progress. Request rejected.",
@@ -580,6 +554,7 @@ class HeatingController:
                                 latest_heat.get("automation_start", False)
                             ),
                             "automation_stop": is_automation,
+                            "active_branches": latest_heat.get("active_branches"),
                         }
                     ],
                     pk_col="id",
@@ -599,13 +574,6 @@ class HeatingController:
         humidity: Optional[float] = None,
         humidity_programmer: Optional[bool] = None,
     ) -> Optional[bool]:
-        """
-        Evaluate programmer start/stop thresholds against main temperature and,
-        when enabled, indoor humidity (Option A unified decision):
-        - Safety maximum_temperature blocks humidity-driven starts (handled by min_max_temperature).
-        - Start (OR): temperature <= temperature_start OR (humidity_programmer and humidity >= humidity_max).
-        - Stop (AND): temperature >= temperature_stop AND (not humidity_programmer or humidity <= humidity_min).
-        """
         rows_heating = await db.get(
             "heating_table",
             order_col="id",
@@ -636,7 +604,6 @@ class HeatingController:
         humidity_max = latest_heating.get("humidity_max")
         is_active = bool(latest_heating.get("status_heating"))
 
-        # Safety ceiling always overrides programmer humidity demand.
         if maximum_temperature is not None and temperature >= float(maximum_temperature):
             return False
 
@@ -693,7 +660,6 @@ class HeatingController:
         sensor_record: Dict[str, Any],
         temp_sensor_id: Optional[int] = None,
     ) -> None:
-        """Enforce global safety min/max temperature limits from settings_table."""
         if not sensor_record:
             return
 
@@ -747,4 +713,3 @@ class HeatingController:
                     },
                 )
                 await self.stop(is_automation=True)
-

@@ -54,5 +54,41 @@
     <button type="submit" class="btn btn-start">{{ t('gas.save_btn') }}</button>
 </form>
 
-{% endblock %}
+<!-- BRANCH HEAT-LOSS ANALYTICS -->
+{% if branch_analytics %}
+<section class="card stack">
+    <div class="card-head">
+        <div class="card-title">{{ t('gas.branches_title') }}</div>
+        {% if total_active_k is not none %}
+        <span class="label">{{ t('gas.branch_total_k') }}: <b>{{ '%.3f'|format(total_active_k) }}</b></span>
+        {% endif %}
+    </div>
+    {% if branch_forecast_note %}
+    <div class="label">{{ branch_forecast_note }}</div>
+    {% endif %}
+    <table class="t">
+        <thead>
+            <tr>
+                <th>{{ t('gas.branch_col_name') }}</th>
+                <th>{{ t('gas.branch_col_state') }}</th>
+                <th>{{ t('gas.branch_col_weight') }}</th>
+                <th>{{ t('gas.branch_col_k') }}</th>
+                <th>{{ t('gas.branch_col_share') }}</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for br in branch_analytics %}
+            <tr>
+                <td>{{ br.name }}</td>
+                <td>{{ t('heat.branch_active') if br.is_active else t('heat.branch_inactive') }}</td>
+                <td>{{ '%.1f'|format(br.heat_weight) }}</td>
+                <td>{% if br.loss_coeff_k is not none %}{{ '%.4f'|format(br.loss_coeff_k) }}{% else %}—{% endif %}</td>
+                <td>{% if br.active_share is not none %}{{ '%.0f'|format(br.active_share * 100) }}%{% else %}—{% endif %}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</section>
+{% endif %}
 
+{% endblock %}

@@ -3,13 +3,14 @@
 Database recalculation and backfill script (invoked manually or via run/run.sh -calc).
 
 Recalculates and fills empty cells across:
-  1. period_link_stats  (closed ventilation/heating link statistics)
-  2. table_sensor_data  (virtual sensor restoration for is_real=0, absolute humidity,
-                         dew point, and relative humidity when temp + a_humi exist)
-  3. gas_table          (all monthly cumulative and interval consumption metrics)
+  1. period_link_stats  (branch-aware closed ventilation/heating link statistics)
+  2. table_sensor_data  (Step C only: absolute humidity and dew point from recorded
+                         temp and humi; auto-calibrates sensor_links without modifying
+                         temp_<id> or humi_<id>)
+  3. gas_table          (all monthly cumulative and interval consumption metrics while
+                         preserving gas_meter and NULL start_of_month_gas_meter, plus
+                         branch heat-loss K_i fitting)
 
-Uses existing project modules (config, database connection/crud, climate_service,
-GasEngineService) and preserves primary measurements and historical gas tariffs.
 Nothing is executed on import.
 """
 
@@ -18,7 +19,6 @@ import logging
 import math
 from pathlib import Path
 import sqlite3
-import statistics
 import sys
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
@@ -32,6 +32,7 @@ from app.core.languages import CURRENT_LANGUAGE, DEFAULT_LANGUAGE
 from app.db import crud
 from app.db.connection import get_db_connection
 from app.services import climate_service
+from app.services.branch_service import get_active_branch_ids_sync
 from app.services.gas_service import GasEngineService
 
 
@@ -39,9 +40,9 @@ from app.services.gas_service import GasEngineService
 # 1. RECALCULATION SETTINGS (ADJUST BEFORE RUNNING IF NEEDED)
 # ==============================================================================
 
-# True  -> clear existing calculated columns (set NULL / clear period_link_stats)
-#          and recalculate tables from scratch (primary measurements and tariffs are kept).
-# False -> fill only empty (NULL) cells and missing period_link_stats rows.
+# True  -> clear existing calculated columns (a_humi/dp, period_link_stats, calculated gas cols)
+#          and recalculate from scratch (temp, humi, gas_meter, tariffs, and NULL start_of_month are kept).
+# False -> fill only empty (NULL) calculated cells and missing period_link_stats rows.
 OVERWRITE_EXISTING: bool = False
 
 # Tables included in recalculation. Comment out (#) any entry to skip it.
@@ -77,8 +78,8 @@ MESSAGES: Dict[str, Dict[str, str]] = {
         "sensor_section": "\n--- [2/3 table_sensor_data] ---",
         "sensor_empty": "  [Info] table_sensor_data is empty.",
         "sensor_cols_added": "  [+] Added missing dynamic column(s): {cols}",
-        "sensor_cleared": "  [-] Cleared existing calculated columns (OVERWRITE_EXISTING=True).",
-        "sensor_done": "  [+] table_sensor_data: scanned {total} row(s), updated {updated} row(s), virtual sensors restored {restored} time(s).",
+        "sensor_cleared": "  [-] Cleared existing a_humi/dp columns (OVERWRITE_EXISTING=True).",
+        "sensor_done": "  [+] table_sensor_data: scanned {total} row(s), updated {updated} row(s) (a_humi/dp); auto-calibrated {calibrated} link(s).",
         "gas_section": "\n--- [3/3 gas_table] ---",
         "gas_empty": "  [Info] gas_table is empty.",
         "gas_cleared": "  [-] Cleared calculated columns in gas_table (OVERWRITE_EXISTING=True).",
@@ -101,8 +102,8 @@ MESSAGES: Dict[str, Dict[str, str]] = {
         "sensor_section": "\n--- [2/3 table_sensor_data] ---",
         "sensor_empty": "  [Инфо] Таблица table_sensor_data пуста.",
         "sensor_cols_added": "  [+] Добавлены недостающие колонки: {cols}",
-        "sensor_cleared": "  [-] Очищены расчётные поля table_sensor_data (OVERWRITE_EXISTING=True).",
-        "sensor_done": "  [+] table_sensor_data: проверено {total} строк, обновлено {updated} строк, восстановлено значений виртуальных датчиков: {restored}.",
+        "sensor_cleared": "  [-] Очищены расчётные поля a_humi/dp в table_sensor_data (OVERWRITE_EXISTING=True).",
+        "sensor_done": "  [+] table_sensor_data: проверено {total} строк, обновлено {updated} строк (a_humi/dp); автокалибровано связей: {calibrated}.",
         "gas_section": "\n--- [3/3 gas_table] ---",
         "gas_empty": "  [Инфо] Таблица gas_table пуста.",
         "gas_cleared": "  [-] Очищены расчётные поля gas_table (OVERWRITE_EXISTING=True).",
@@ -125,10 +126,10 @@ MESSAGES: Dict[str, Dict[str, str]] = {
         "sensor_section": "\n--- [2/3 table_sensor_data] ---",
         "sensor_empty": "  [Інфо] Таблиця table_sensor_data порожня.",
         "sensor_cols_added": "  [+] Додано відсутні стовпці: {cols}",
-        "sensor_cleared": "  [-] Очищено розрахункові поля table_sensor_data (OVERWRITE_EXISTING=True).",
-        "sensor_done": "  [+] table_sensor_data: перевірено {total} рядків, оновлено {updated} рядків, відновлено значень віртуальних датчиків: {restored}.",
+        "sensor_cleared": "  [-] Очищено розрахункові поля a_humi/dp у table_sensor_data (OVERWRITE_EXISTING=True).",
+        "sensor_done": "  [+] table_sensor_data: перевірено {total} рядків, оновлено {updated} рядків (a_humi/dp); автокалібровано звʼязків: {calibrated}.",
         "gas_section": "\n--- [3/3 gas_table] ---",
-        "gas_empty": "  [Інфо] Таблиця gas_table порожня.",
+        "gas_empty": "  [Інфо] Таблица gas_table порожня.",
         "gas_cleared": "  [-] Очищено розрахункові поля gas_table (OVERWRITE_EXISTING=True).",
         "gas_skip_null_meter": "  [Попередження] Рядок id={id} пропущено: gas_meter дорівнює NULL.",
         "gas_done": "  [+] gas_table: перевірено {total} рядків, оновлено {updated} рядків, пропущено {skipped}.",
@@ -149,8 +150,8 @@ MESSAGES: Dict[str, Dict[str, str]] = {
         "sensor_section": "\n--- [2/3 table_sensor_data] ---",
         "sensor_empty": "  [Info] Tabelle table_sensor_data ist leer.",
         "sensor_cols_added": "  [+] Fehlende Spalten hinzugefügt: {cols}",
-        "sensor_cleared": "  [-] Berechnete Felder in table_sensor_data zurückgesetzt (OVERWRITE_EXISTING=True).",
-        "sensor_done": "  [+] table_sensor_data: {total} Zeilen geprüft, {updated} aktualisiert, virtuelle Sensoren {restored}x wiederhergestellt.",
+        "sensor_cleared": "  [-] Berechnete Felder a_humi/dp in table_sensor_data zurückgesetzt (OVERWRITE_EXISTING=True).",
+        "sensor_done": "  [+] table_sensor_data: {total} Zeilen geprüft, {updated} aktualisiert (a_humi/dp); {calibrated} Verknüpfungen kalibriert.",
         "gas_section": "\n--- [3/3 gas_table] ---",
         "gas_empty": "  [Info] Tabelle gas_table ist leer.",
         "gas_cleared": "  [-] Berechnete Felder in gas_table zurückgesetzt (OVERWRITE_EXISTING=True).",
@@ -231,26 +232,6 @@ def _flush_updates_grouped(
     return total_written
 
 
-def _load_all_periods(conn: sqlite3.Connection) -> List[climate_service._Period]:
-    """Load ALL ventilation and heating periods sorted chronologically (unlike runtime limit)."""
-    periods: List[climate_service._Period] = []
-    for kind, (table, status_col, stop_col) in climate_service._PERIOD_TABLES.items():
-        if not _table_columns(conn, table):
-            continue
-        rows = crud.get_sync(table, start=1, order_col="id", order_asc=True, conn=conn)
-        for i, row in enumerate(rows):
-            start = int(row["id"])
-            if row.get(status_col):
-                end = int(rows[i + 1]["id"]) - 1 if i + 1 < len(rows) else None
-            else:
-                stop_val = int(row.get(stop_col) or 0)
-                if stop_val <= 0:
-                    continue
-                end = start + stop_val
-            periods.append(climate_service._Period(start, end, kind, row))
-    return periods
-
-
 def _values_differ(a: Any, b: Any, tol: float = 1e-9) -> bool:
     if a is None and b is None:
         return False
@@ -271,7 +252,7 @@ def _values_differ(a: Any, b: Any, tol: float = 1e-9) -> bool:
 def recalculate_period_link_stats(
     conn: sqlite3.Connection, overwrite: bool
 ) -> None:
-    """Recalculate or backfill period_link_stats for all closed ventilation & heating periods."""
+    """Recalculate or backfill branch-aware period_link_stats for all closed periods."""
     print(msg("stats_section"))
     cols = _table_columns(conn, "period_link_stats")
     if not cols:
@@ -296,10 +277,15 @@ def recalculate_period_link_stats(
         print(msg("stats_empty"))
         return
 
-    existing_map: Dict[Tuple[str, int, int], Dict[str, Any]] = {}
+    existing_map: Dict[Tuple[str, int, int, str], Dict[str, Any]] = {}
     if not overwrite:
         for r in crud.query_sync("SELECT * FROM period_link_stats;", conn=conn):
-            key = (str(r["period_kind"]), int(r["period_id"]), int(r["link_id"]))
+            key = (
+                str(r["period_kind"]),
+                int(r["period_id"]),
+                int(r["link_id"]),
+                str(r.get("branch_state") or climate_service.BRANCH_BOTH_ON),
+            )
             existing_map[key] = r
 
     closed_periods: List[Tuple[str, int, int]] = []
@@ -328,6 +314,10 @@ def recalculate_period_link_stats(
         print(msg("stats_empty"))
         return
 
+    s_rows = crud.get_sync("name_sensor", start=1, conn=conn)
+    sensor_branches = {int(s["id"]): int(s.get("branch", 0) or 0) for s in s_rows}
+    active_branches_set = set(get_active_branch_ids_sync(conn=conn))
+
     stat_cols = (
         "real_pairs",
         "start_diff",
@@ -341,54 +331,71 @@ def recalculate_period_link_stats(
     periods_touched: Set[Tuple[str, int]] = set()
 
     for kind, start, end in closed_periods:
+        b_hist = (
+            climate_service._load_branch_history_map(conn, start, end)
+            if kind == climate_service.STATE_HEAT
+            else {}
+        )
         for lk in links:
             lid = int(lk["id"])
-            key = (kind, start, lid)
-            existing = existing_map.get(key)
+            fresh_rows = climate_service._compute_period_link_stats_rows(
+                conn,
+                kind,
+                start,
+                end,
+                lk,
+                sensor_branches=sensor_branches,
+                branch_history_by_id=b_hist,
+                fallback_active_branches=active_branches_set,
+            )
 
-            if existing is not None and not overwrite:
-                # Check if an existing row has NULL cells that can be backfilled.
-                rp = existing.get("real_pairs")
-                needs_backfill = (
-                    rp is None
-                    or existing.get("start_diff") is None
-                    or (
-                        int(rp) >= climate_service.MIN_PAIRS
-                        and any(
-                            existing.get(col) is None
-                            for col in ("diff_before", "diff_median", "diff_end")
+            for fresh in fresh_rows:
+                b_state = str(
+                    fresh.get("branch_state") or climate_service.BRANCH_BOTH_ON
+                )
+                key = (kind, start, lid, b_state)
+                existing = existing_map.get(key)
+
+                if existing is not None and not overwrite:
+                    rp = existing.get("real_pairs")
+                    needs_backfill = (
+                        rp is None
+                        or existing.get("start_diff") is None
+                        or (
+                            int(rp) >= climate_service.MIN_PAIRS
+                            and any(
+                                existing.get(col) is None
+                                for col in ("diff_before", "diff_median", "diff_end")
+                            )
                         )
                     )
-                )
-                if not needs_backfill:
-                    continue
+                    if not needs_backfill:
+                        continue
 
-                fresh = climate_service._compute_period_link_stats(conn, kind, start, end, lk)
-                merged = dict(fresh)
-                changed = False
-                for col in stat_cols:
-                    if existing.get(col) is not None:
-                        merged[col] = existing[col]
-                    elif fresh.get(col) is not None:
-                        changed = True
-                if not changed:
-                    continue
-                to_upsert.append(merged)
-                periods_touched.add((kind, start))
-            else:
-                fresh = climate_service._compute_period_link_stats(conn, kind, start, end, lk)
-                to_upsert.append(fresh)
-                periods_touched.add((kind, start))
+                    merged = dict(fresh)
+                    changed = False
+                    for col in stat_cols:
+                        if existing.get(col) is not None:
+                            merged[col] = existing[col]
+                        elif fresh.get(col) is not None:
+                            changed = True
+                    if not changed:
+                        continue
+                    to_upsert.append(merged)
+                    periods_touched.add((kind, start))
+                else:
+                    to_upsert.append(fresh)
+                    periods_touched.add((kind, start))
 
     written = 0
     if to_upsert:
         sql = (
             "INSERT INTO period_link_stats "
-            "(period_kind, period_id, link_id, real_pairs, start_diff, "
+            "(period_kind, period_id, link_id, branch_state, real_pairs, start_diff, "
             "diff_before, diff_median, diff_end, ah_ratio_median) "
-            "VALUES (:period_kind, :period_id, :link_id, :real_pairs, :start_diff, "
+            "VALUES (:period_kind, :period_id, :link_id, :branch_state, :real_pairs, :start_diff, "
             ":diff_before, :diff_median, :diff_end, :ah_ratio_median) "
-            "ON CONFLICT(period_kind, period_id, link_id) DO UPDATE SET "
+            "ON CONFLICT(period_kind, period_id, link_id, branch_state) DO UPDATE SET "
             "real_pairs = excluded.real_pairs, "
             "start_diff = excluded.start_diff, "
             "diff_before = excluded.diff_before, "
@@ -404,7 +411,7 @@ def recalculate_period_link_stats(
 
 
 # ==============================================================================
-# 5. RECALCULATE table_sensor_data (STEP 2)
+# 5. RECALCULATE table_sensor_data (STEP C ONLY + AUTO-CALIBRATION)
 # ==============================================================================
 
 
@@ -426,29 +433,14 @@ def _discover_sensor_ids(
 def _ensure_sensor_calc_columns(
     conn: sqlite3.Connection,
     sensor_ids: List[int],
-    virtual_ids: Set[int],
     tsd_cols: List[str],
 ) -> List[str]:
-    """Add missing a_humi_<id> / dp_<id> (and base cols for virtual sensors) if absent."""
+    """Add missing a_humi_<id> and dp_<id> columns when base temp/humi columns exist."""
     col_set = set(tsd_cols)
     to_add: Dict[str, str] = {}
     for sid in sensor_ids:
-        has_any_base = (
-            f"temp_{sid}" in col_set
-            or f"humi_{sid}" in col_set
-            or sid in virtual_ids
-        )
-        if not has_any_base:
+        if f"temp_{sid}" not in col_set and f"humi_{sid}" not in col_set:
             continue
-        if sid in virtual_ids:
-            for col_name, sql_def in (
-                (f"temp_{sid}", "REAL"),
-                (f"humi_{sid}", "REAL"),
-                (f"voltage_{sid}", "REAL"),
-                (f"sensor_or_calc_{sid}", "BOOLEAN"),
-            ):
-                if col_name not in col_set:
-                    to_add[col_name] = sql_def
         if f"a_humi_{sid}" not in col_set:
             to_add[f"a_humi_{sid}"] = "REAL"
         if f"dp_{sid}" not in col_set:
@@ -462,133 +454,13 @@ def _ensure_sensor_calc_columns(
     return tsd_cols
 
 
-def _choose_diff_cached(
-    row_id: int,
-    pairs_window: List[climate_service._Pair],
-    state: str,
-    tail_step: int,
-    last_ended: Optional[climate_service._Period],
-    now_ts: Any,
-    link: Dict[str, Any],
-    fallback_diff: float,
-    fallback_ratio: float,
-    link_stats_by_key: Dict[Tuple[str, int, int], Dict[str, Any]],
-    link_stats_by_link_kind: Dict[Tuple[int, str], List[Dict[str, Any]]],
-    period_end_by_key: Dict[Tuple[str, int], Optional[int]],
-) -> climate_service._Choice:
-    """In-memory equivalent of climate_service._choose_diff_for_link over chronological history."""
-    same = [p for p in pairs_window if p.state == state]
-    if same:
-        last = same[-1]
-        if climate_service._age_minutes(now_ts, last.ts) <= climate_service.FRESH_PAIR_MINUTES:
-            return climate_service._Choice(last.diff, last.ratio or fallback_ratio, "fresh_pair")
-        recent = [
-            p
-            for p in same
-            if climate_service._age_minutes(now_ts, p.ts) <= climate_service.RECENT_PAIRS_MINUTES
-        ][-climate_service.RECENT_PAIRS_MAX :]
-        if len(recent) >= climate_service.MIN_PAIRS:
-            return climate_service._Choice(
-                float(statistics.median([p.diff for p in recent])),
-                climate_service._median_ratio(recent, fallback_ratio),
-                "recent_pairs",
-            )
-
-    base = (
-        climate_service._rest_choice(pairs_window, now_ts, fallback_ratio)
-        or climate_service._Choice(fallback_diff, fallback_ratio, "link_defaults")
-    )
-    link_id = int(link["id"])
-
-    if state in (climate_service.STATE_VENT, climate_service.STATE_HEAT):
-        candidates = []
-        for r in link_stats_by_link_kind.get((link_id, state), ()):
-            if (r.get("real_pairs") or 0) < climate_service.MIN_PAIRS or r.get("diff_median") is None:
-                continue
-            pid = int(r["period_id"])
-            p_end = period_end_by_key.get((state, pid))
-            if pid < row_id and (p_end is None or p_end < row_id):
-                candidates.append(r)
-        stats_rows = candidates[-climate_service.PERIODS_FOR_STATS :]
-        if stats_rows:
-            return climate_service._Choice(
-                float(statistics.median([r["diff_median"] for r in stats_rows])),
-                climate_service._median_or(
-                    [r.get("ah_ratio_median") for r in stats_rows], fallback_ratio
-                ),
-                "period_stats",
-            )
-    elif state == climate_service.STATE_TAIL and last_ended is not None:
-        stat_row = link_stats_by_key.get((last_ended.kind, int(last_ended.id), link_id))
-        if (
-            stat_row
-            and (stat_row.get("real_pairs") or 0) >= climate_service.MIN_PAIRS
-            and stat_row.get("diff_end") is not None
-        ):
-            w = tail_step / climate_service.TAIL_RECORDS
-            end_ratio = stat_row.get("ah_ratio_median") or base.ratio
-            return climate_service._Choice(
-                float(stat_row["diff_end"]) + (base.diff - float(stat_row["diff_end"])) * w,
-                float(end_ratio) + (base.ratio - float(end_ratio)) * w,
-                "tail_blend",
-            )
-
-    return base
-
-
-def _backfill_rel_humi_from_ah(conn: sqlite3.Connection) -> int:
-    """
-    Fast pre-pass: if any row has temp_<id> and a_humi_<id> while humi_<id> is NULL,
-    recover humi_<id> before computing period_link_stats and sensor metrics.
-    """
-    tsd_cols = _table_columns(conn, "table_sensor_data")
-    if not tsd_cols:
-        return 0
-    col_set = set(tsd_cols)
-    sensors = crud.get_sync("name_sensor", start=1, order_col="id", order_asc=True, conn=conn)
-    sensor_ids = _discover_sensor_ids(sensors, tsd_cols)
-
-    candidate_sids = [
-        sid
-        for sid in sensor_ids
-        if f"temp_{sid}" in col_set and f"humi_{sid}" in col_set and f"a_humi_{sid}" in col_set
-    ]
-    if not candidate_sids:
-        return 0
-
-    null_cond = " OR ".join(
-        f"(temp_{sid} IS NOT NULL AND a_humi_{sid} IS NOT NULL AND humi_{sid} IS NULL)"
-        for sid in candidate_sids
-    )
-    rows = crud.query_sync(
-        f"SELECT * FROM table_sensor_data WHERE {null_cond} ORDER BY id ASC;",
-        conn=conn,
-    )
-    if not rows:
-        return 0
-
-    updates: List[Dict[str, Any]] = []
-    for r in rows:
-        patch: Dict[str, Any] = {"id": int(r["id"])}
-        for sid in candidate_sids:
-            if r.get(f"humi_{sid}") is None and r.get(f"temp_{sid}") is not None and r.get(f"a_humi_{sid}") is not None:
-                rec_h = climate_service._rel_humi(float(r[f"temp_{sid}"]), float(r[f"a_humi_{sid}"]))
-                if rec_h is not None:
-                    patch[f"humi_{sid}"] = rec_h
-        if len(patch) > 1:
-            updates.append(patch)
-
-    return _flush_updates_grouped(conn, "table_sensor_data", updates)
-
-
 def recalculate_sensor_data(conn: sqlite3.Connection, overwrite: bool) -> None:
     """
-    Recalculate or backfill table_sensor_data:
-      - Restore missing temp/humi ONLY for virtual sensors (is_real=0),
-        using weather_site_table for virtual street (#1) when present, otherwise sensor_links.
-      - Never restore missing readings of real sensors (is_real=1).
-      - Fill humi_<id> when temp_<id> and a_humi_<id> exist but humi_<id> is NULL.
-      - Compute/recalculate a_humi_<id> and dp_<id> whenever temp_<id> and humi_<id> exist.
+    Step C only:
+      - NEVER overwrite, clear, or restore temp_<id>, humi_<id>, or sensor_or_calc_<id>.
+      - Clear ONLY a_humi_<id> and dp_<id> when overwrite=True.
+      - Compute/backfill a_humi_<id> and dp_<id> from already recorded temp_<id> and humi_<id>.
+      - Run auto-calibration across sensor_links from historical live resting pairs.
     """
     print(msg("sensor_section"))
     tsd_cols = _table_columns(conn, "table_sensor_data")
@@ -605,19 +477,10 @@ def recalculate_sensor_data(conn: sqlite3.Connection, overwrite: bool) -> None:
     sensors = crud.get_sync(
         "name_sensor", start=1, order_col="sort_order", order_asc=True, conn=conn
     )
-    sensors.sort(key=lambda r: (int(r.get("sort_order", 0) or 0), int(r["id"])))
-    sensor_by_id: Dict[int, Dict[str, Any]] = {int(s["id"]): s for s in sensors}
-    virtual_ids: Set[int] = {
-        int(s["id"])
-        for s in sensors
-        if not bool(s.get("is_real", 1))
-    }
-
     sensor_ids = _discover_sensor_ids(sensors, tsd_cols)
-    tsd_cols = _ensure_sensor_calc_columns(conn, sensor_ids, virtual_ids, tsd_cols)
+    tsd_cols = _ensure_sensor_calc_columns(conn, sensor_ids, tsd_cols)
     tsd_col_set = set(tsd_cols)
 
-    # 1) When overwrite=True, clear calculated columns in DB before recalculating.
     if overwrite:
         clear_assignments: List[str] = []
         for sid in sensor_ids:
@@ -630,285 +493,23 @@ def recalculate_sensor_data(conn: sqlite3.Connection, overwrite: bool) -> None:
                 f"UPDATE table_sensor_data SET {', '.join(clear_assignments)};",
                 conn=conn,
             )
-
-        # Clear previously calculated/restored temp/humi for virtual sensors ONLY
-        # (preserve rows where sensor_or_calc_<sid> = 1 from legacy physical history).
-        for sid in sorted(virtual_ids):
-            if f"temp_{sid}" in tsd_col_set and f"humi_{sid}" in tsd_col_set:
-                if f"sensor_or_calc_{sid}" in tsd_col_set:
-                    crud.query_sync(
-                        f"UPDATE table_sensor_data SET temp_{sid} = NULL, humi_{sid} = NULL "
-                        f"WHERE sensor_or_calc_{sid} = 0 OR sensor_or_calc_{sid} IS NULL;",
-                        conn=conn,
-                    )
-                else:
-                    crud.query_sync(
-                        f"UPDATE table_sensor_data SET temp_{sid} = NULL, humi_{sid} = NULL;",
-                        conn=conn,
-                    )
-        print(msg("sensor_cleared"))
-
-    # 2) Preload weather_site_table (for virtual #1 street), sensor_links, periods, stats.
-    weather_by_id: Dict[int, Dict[str, Any]] = {}
-    if virtual_ids and _table_columns(conn, "weather_site_table"):
-        for wr in crud.query_sync(
-            "SELECT id, site_temp, site_humi, site_ah FROM weather_site_table;", conn=conn
-        ):
-            weather_by_id[int(wr["id"])] = wr
-
-    link_rows = (
-        crud.get_sync("sensor_links", start=1, order_col="priority", order_asc=True, conn=conn)
-        if virtual_ids
-        else []
-    )
-    link_rows.sort(key=lambda r: (int(r.get("priority", 1) or 1), int(r["id"])))
-    links_by_target: Dict[int, List[Dict[str, Any]]] = {}
-    for lk in link_rows:
-        links_by_target.setdefault(int(lk["target_sensor_id"]), []).append(lk)
-
-    all_periods = _load_all_periods(conn) if virtual_ids else []
-    period_end_by_key: Dict[Tuple[str, int], Optional[int]] = {
-        (p.kind, p.id): p.end for p in all_periods
-    }
-    link_stats_by_key: Dict[Tuple[str, int, int], Dict[str, Any]] = {}
-    link_stats_by_link_kind: Dict[Tuple[int, str], List[Dict[str, Any]]] = {}
-    if virtual_ids and _table_columns(conn, "period_link_stats"):
-        for sr in crud.query_sync(
-            "SELECT * FROM period_link_stats ORDER BY period_id ASC;", conn=conn
-        ):
-            key = (str(sr["period_kind"]), int(sr["period_id"]), int(sr["link_id"]))
-            link_stats_by_key[key] = sr
-            link_stats_by_link_kind.setdefault(
-                (int(sr["link_id"]), str(sr["period_kind"])), []
-            ).append(sr)
-
-    # Maintain rolling real-pair buffers for links targeting virtual sensors.
-    virtual_pair_history: Dict[int, List[climate_service._Pair]] = {
-        int(lk["id"]): []
-        for sid in virtual_ids
-        for lk in links_by_target.get(sid, ())
-    }
+            print(msg("sensor_cleared"))
 
     rows = crud.query_sync(
         "SELECT * FROM table_sensor_data ORDER BY timestamp ASC, id ASC;", conn=conn
     )
 
     pending_updates: List[Dict[str, Any]] = []
-    prev_row: Optional[Dict[str, Any]] = None
     updated_count = 0
-    restored_count = 0
 
     for row in rows:
         row_id = int(row["id"])
-        row_ts = row.get("timestamp")
-        now_dt = climate_service._to_dt(row_ts)
-        working = dict(row)
         row_patch: Dict[str, Any] = {"id": row_id}
 
-        # Step A: for non-virtual or already populated rows, recover missing humi if temp + a_humi exist.
+        # Step C: compute/backfill a_humi_<id> and dp_<id> from existing temp_<id> & humi_<id>.
         for sid in sensor_ids:
-            t_col = f"temp_{sid}"
-            h_col = f"humi_{sid}"
-            ah_col = f"a_humi_{sid}"
-            t_val = working.get(t_col)
-            h_val = working.get(h_col)
-            ah_val = working.get(ah_col)
-            if t_val is not None and h_val is None and ah_val is not None:
-                recovered_h = climate_service._rel_humi(float(t_val), float(ah_val))
-                if recovered_h is not None:
-                    working[h_col] = recovered_h
-                    row_patch[h_col] = recovered_h
-
-        # Step B: restore ONLY virtual sensors (is_real=0) that lack temp or humi.
-        if virtual_ids:
-            available_values: Dict[int, Tuple[float, float]] = {}
-            missing_virtual: List[int] = []
-
-            for sid in sensor_ids:
-                t_val = working.get(f"temp_{sid}")
-                h_val = working.get(f"humi_{sid}")
-                is_virtual = sid in virtual_ids
-
-                if t_val is not None and h_val is not None:
-                    available_values[sid] = (float(t_val), float(h_val))
-                    continue
-
-                if not is_virtual:
-                    continue
-
-                sensor_meta = sensor_by_id.get(sid, {})
-                is_street = sid == 1 or sensor_meta.get("role") == "street"
-                wr = weather_by_id.get(row_id) if is_street else None
-                if wr and wr.get("site_temp") is not None and wr.get("site_humi") is not None:
-                    s_t = round(float(wr["site_temp"]), 2)
-                    s_h = round(float(wr["site_humi"]), 2)
-                    working[f"temp_{sid}"] = s_t
-                    working[f"humi_{sid}"] = s_h
-                    row_patch[f"temp_{sid}"] = s_t
-                    row_patch[f"humi_{sid}"] = s_h
-                    if f"sensor_or_calc_{sid}" in tsd_col_set and _values_differ(
-                        row.get(f"sensor_or_calc_{sid}"), 0
-                    ):
-                        working[f"sensor_or_calc_{sid}"] = 0
-                        row_patch[f"sensor_or_calc_{sid}"] = 0
-                    available_values[sid] = (s_t, s_h)
-                    restored_count += 1
-                else:
-                    missing_virtual.append(sid)
-
-            # Resolve remaining missing virtual sensors via sensor_links (supporting chains).
-            if missing_virtual:
-                state, tail_step, last_ended = climate_service._state_at(row_id, all_periods)
-                remaining = list(missing_virtual)
-
-                while remaining:
-                    progressed = False
-                    still_missing: List[int] = []
-                    for sid in remaining:
-                        chosen_link: Optional[Dict[str, Any]] = None
-                        for lk in links_by_target.get(sid, ()):
-                            src_id = int(lk["source_sensor_id"])
-                            if src_id in available_values and src_id in sensor_by_id:
-                                chosen_link = lk
-                                break
-                        if chosen_link is None:
-                            still_missing.append(sid)
-                            continue
-
-                        target_meta = sensor_by_id[sid]
-                        src_id = int(chosen_link["source_sensor_id"])
-                        source_meta = sensor_by_id[src_id]
-                        t_src, h_src = available_values[src_id]
-
-                        height_diff = float(target_meta.get("height") or 0.0) - float(
-                            source_meta.get("height") or 0.0
-                        )
-                        fallback_diff = float(chosen_link.get("temp_offset") or 0.0) + float(
-                            chosen_link.get("temp_gradient_per_m") or 0.0
-                        ) * height_diff
-                        raw_ratio = float(chosen_link.get("ah_ratio") or 1.0)
-                        fallback_ratio = raw_ratio if raw_ratio > 0 else 1.0
-
-                        pairs_window = virtual_pair_history.get(int(chosen_link["id"]), [])
-                        if prev_row is None:
-                            choice = climate_service._Choice(
-                                fallback_diff, fallback_ratio, "link_defaults_no_history"
-                            )
-                            limit = None
-                        else:
-                            choice = _choose_diff_cached(
-                                row_id=row_id,
-                                pairs_window=pairs_window,
-                                state=state,
-                                tail_step=tail_step,
-                                last_ended=last_ended,
-                                now_ts=now_dt or row_ts,
-                                link=chosen_link,
-                                fallback_diff=fallback_diff,
-                                fallback_ratio=fallback_ratio,
-                                link_stats_by_key=link_stats_by_key,
-                                link_stats_by_link_kind=link_stats_by_link_kind,
-                                period_end_by_key=period_end_by_key,
-                            )
-                            limit = climate_service._step_limits(pairs_window)[state]
-
-                        t_restored = t_src + choice.diff
-                        if prev_row is not None and limit is not None:
-                            minutes = climate_service._minutes_between(
-                                now_dt or row_ts, prev_row.get("timestamp")
-                            )
-                            steps = (
-                                round(minutes / climate_service.NOMINAL_STEP_MINUTES)
-                                if minutes is not None and minutes > 0
-                                else 1
-                            )
-                            t_restored = climate_service._limit_step(
-                                t_restored, prev_row.get(f"temp_{sid}"), limit, steps
-                            )
-                        t_restored = round(t_restored, 2)
-
-                        h_restored: Optional[float] = None
-                        ah_source = climate_service._abs_humi(t_src, h_src)
-                        if ah_source is not None:
-                            h_restored = climate_service._rel_humi(
-                                t_restored, ah_source * choice.ratio
-                            )
-                        if h_restored is None and prev_row is not None:
-                            prev_h = prev_row.get(f"humi_{sid}")
-                            h_restored = round(float(prev_h), 2) if prev_h is not None else None
-
-                        if row.get(f"temp_{sid}") is None and t_restored is not None:
-                            working[f"temp_{sid}"] = t_restored
-                            row_patch[f"temp_{sid}"] = t_restored
-                        if row.get(f"humi_{sid}") is None and h_restored is not None:
-                            working[f"humi_{sid}"] = h_restored
-                            row_patch[f"humi_{sid}"] = h_restored
-                        if f"sensor_or_calc_{sid}" in tsd_col_set and _values_differ(
-                            row.get(f"sensor_or_calc_{sid}"), 0
-                        ):
-                            working[f"sensor_or_calc_{sid}"] = 0
-                            row_patch[f"sensor_or_calc_{sid}"] = 0
-                        if f"voltage_{sid}" in tsd_col_set and working.get(f"voltage_{sid}") is None:
-                            working[f"voltage_{sid}"] = 0.0
-                            row_patch[f"voltage_{sid}"] = 0.0
-
-                        if working.get(f"temp_{sid}") is not None and working.get(f"humi_{sid}") is not None:
-                            available_values[sid] = (
-                                float(working[f"temp_{sid}"]),
-                                float(working[f"humi_{sid}"]),
-                            )
-                        restored_count += 1
-                        progressed = True
-
-                    remaining = still_missing
-                    if not progressed:
-                        break
-
-                # Fallback to previous row if no source was available in this cycle.
-                for sid in remaining:
-                    if prev_row is None:
-                        continue
-                    prev_t = prev_row.get(f"temp_{sid}")
-                    prev_h = prev_row.get(f"humi_{sid}")
-                    if prev_t is None and prev_h is None:
-                        continue
-                    changed_fb = False
-                    if row.get(f"temp_{sid}") is None and prev_t is not None:
-                        working[f"temp_{sid}"] = round(float(prev_t), 2)
-                        row_patch[f"temp_{sid}"] = working[f"temp_{sid}"]
-                        changed_fb = True
-                    if row.get(f"humi_{sid}") is None and prev_h is not None:
-                        working[f"humi_{sid}"] = round(float(prev_h), 2)
-                        row_patch[f"humi_{sid}"] = working[f"humi_{sid}"]
-                        changed_fb = True
-                    if changed_fb:
-                        if f"sensor_or_calc_{sid}" in tsd_col_set and _values_differ(
-                            row.get(f"sensor_or_calc_{sid}"), 0
-                        ):
-                            working[f"sensor_or_calc_{sid}"] = 0
-                            row_patch[f"sensor_or_calc_{sid}"] = 0
-                        restored_count += 1
-
-            # Update rolling real-pair buffers for future rows if this row holds real pairs.
-            for sid in virtual_ids:
-                for lk in links_by_target.get(sid, ()):
-                    src_id = int(lk["source_sensor_id"])
-                    if (
-                        working.get(f"sensor_or_calc_{sid}") == 1
-                        and working.get(f"sensor_or_calc_{src_id}") == 1
-                    ):
-                        pair = climate_service._pair_from_row(working, sid, src_id)
-                        if pair is not None:
-                            st, tail_s, _ = climate_service._state_at(row_id, all_periods)
-                            buf = virtual_pair_history[int(lk["id"])]
-                            buf.append(pair._replace(state=st, tail_step=tail_s))
-                            if len(buf) > climate_service.HISTORY_LIMIT:
-                                del buf[: len(buf) - climate_service.HISTORY_LIMIT]
-
-        # Step C: compute/backfill a_humi_<id> and dp_<id> for all sensors with valid temp & humi.
-        for sid in sensor_ids:
-            t_val = working.get(f"temp_{sid}")
-            h_val = working.get(f"humi_{sid}")
+            t_val = row.get(f"temp_{sid}")
+            h_val = row.get(f"humi_{sid}")
             if t_val is None or h_val is None:
                 continue
 
@@ -919,14 +520,12 @@ def recalculate_sensor_data(conn: sqlite3.Connection, overwrite: bool) -> None:
             if ah_col in tsd_col_set and (overwrite or row.get(ah_col) is None):
                 calc_ah = climate_service._abs_humi(t_num, h_num)
                 if calc_ah is not None and _values_differ(row.get(ah_col), calc_ah):
-                    working[ah_col] = calc_ah
                     row_patch[ah_col] = calc_ah
 
             dp_col = f"dp_{sid}"
             if dp_col in tsd_col_set and h_num > 0 and (overwrite or row.get(dp_col) is None):
                 calc_dp = climate_service.calculate_dew_point(t_num, h_num)
                 if _values_differ(row.get(dp_col), calc_dp):
-                    working[dp_col] = calc_dp
                     row_patch[dp_col] = calc_dp
 
         if len(row_patch) > 1:
@@ -936,15 +535,18 @@ def recalculate_sensor_data(conn: sqlite3.Connection, overwrite: bool) -> None:
                 _flush_updates_grouped(conn, "table_sensor_data", pending_updates)
                 pending_updates.clear()
 
-        prev_row = working
-
     _flush_updates_grouped(conn, "table_sensor_data", pending_updates)
+
+    calibrated_links = 0
+    if _table_columns(conn, "sensor_links"):
+        calibrated_links = climate_service.calibrate_sensor_links_sync(conn=conn)
+
     print(
         msg(
             "sensor_done",
             total=total_rows,
             updated=updated_count,
-            restored=restored_count,
+            calibrated=calibrated_links,
         )
     )
 
@@ -1027,8 +629,8 @@ def _read_default_gas_params(conn: sqlite3.Connection) -> Tuple[float, float, fl
 def recalculate_gas_table(conn: sqlite3.Connection, overwrite: bool) -> None:
     """
     Recalculate or backfill gas_table chronologically (monthly cumulative + interval fields).
-    Historical price_gas and hot_water_per_hour already present on a row are preserved;
-    NULL values fall back to settings_table / config defaults.
+    NEVER modifies gas_meter or start_of_month_gas_meter (if NULL on an old row, leaves it NULL).
+    Also updates fitted branch heat-loss coefficients K_i in heating_branches.
     """
     print(msg("gas_section"))
     gas_cols = _table_columns(conn, "gas_table")
@@ -1091,8 +693,9 @@ def recalculate_gas_table(conn: sqlite3.Connection, overwrite: bool) -> None:
             else default_hw
         )
 
-        # Resolve start_of_month_gas_meter cleanly.
-        if row.get("start_of_month_gas_meter") is not None:
+        # Resolve start_of_month_gas_meter in memory only (NEVER overwrite DB column or fill NULL).
+        has_start_in_db = row.get("start_of_month_gas_meter") is not None
+        if has_start_in_db:
             start_gas = float(row["start_of_month_gas_meter"])
             month_start_cache.setdefault(ym, start_gas)
         elif ym in month_start_cache:
@@ -1149,7 +752,8 @@ def recalculate_gas_table(conn: sqlite3.Connection, overwrite: bool) -> None:
 
         row_patch: Dict[str, Any] = {"id": row_id}
         for col, new_val in full_record.items():
-            if col in ("id", "timestamp", "gas_meter") or col not in gas_col_set:
+            # Never touch primary gas_meter or start_of_month_gas_meter (preserve NULL if NULL).
+            if col in ("id", "timestamp", "gas_meter", "start_of_month_gas_meter") or col not in gas_col_set:
                 continue
             cur_val = row.get(col)
             if cur_val is None and new_val is not None:
@@ -1171,6 +775,7 @@ def recalculate_gas_table(conn: sqlite3.Connection, overwrite: bool) -> None:
         }
 
     _flush_updates_grouped(conn, "gas_table", pending_updates)
+    GasEngineService.fit_branch_loss_coeffs_sync(conn)
     print(
         msg(
             "gas_done",
@@ -1205,12 +810,6 @@ def run_initial_calculations(
 
     try:
         with get_db_connection() as conn:
-            # Recover missing relative humidity from (temp, a_humi) first so real-pair stats are complete,
-            # then compute period_link_stats (used by virtual sensor restoration), then table_sensor_data,
-            # and finally gas_table (which reads temperature history from table_sensor_data).
-            if "table_sensor_data" in enabled:
-                _backfill_rel_humi_from_ah(conn)
-
             if "period_link_stats" in enabled:
                 recalculate_period_link_stats(conn, overwrite=overwrite)
             else:

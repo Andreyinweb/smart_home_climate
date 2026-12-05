@@ -53,4 +53,91 @@
 </section>
 
 {% endblock %}
+{# templates/web/gas_table.html #}
+{% extends "web/base.html" %}
 
+{% block title %}{{ t('gas_table.title') }}{% endblock %}
+
+{% block content %}
+{% set fields = [
+    ('id', t('gas.field_id')),
+    ('timestamp', t('gas.field_timestamp')),
+    ('start_of_month_gas_meter', t('gas.field_start_of_month_gas_meter')),
+    ('gas_meter', t('gas.field_gas_meter')),
+    ('gas_difference', t('gas.field_gas_difference')),
+    ('average_street_temp', t('gas.field_average_street_temp')),
+    ('average_indoor_temp', t('gas.field_average_indoor_temp')),
+    ('delta_T', t('gas.field_delta_T')),
+    ('gas_per_hour', t('gas.field_gas_per_hour')),
+    ('gas_per_day', t('gas.field_gas_per_day')),
+    ('gas_per_month', t('gas.field_gas_per_month')),
+    ('gas_interval_hour', t('gas.field_gas_interval_hour')),
+    ('gas_interval_day', t('gas.field_gas_interval_day')),
+    ('delta_T_interval', t('gas.field_delta_T_interval')),
+    ('interval_coefficient_gas', t('gas.field_interval_coefficient_gas')),
+    ('hot_water_per_month', t('gas.field_hot_water_per_month')),
+    ('hot_water_per_hour', t('gas.field_hot_water_per_hour')),
+    ('coefficient_gas', t('gas.field_coefficient_gas')),
+    ('price_gas', t('gas.field_price_gas')),
+    ('cost_of_gas', t('gas.field_cost_of_gas')),
+    ('gas_forecast', t('gas.field_gas_forecast')),
+    ('projected_price', t('gas.field_projected_price'))
+] %}
+
+<div class="page-head">
+    <h1>{{ t('gas_table.title') }}</h1>
+    <span class="label">{{ t('gas_table.latest_record') }}</span>
+</div>
+
+<section class="card">
+    {% if gas_data %}
+    <table class="t kv">
+        <tbody>
+            {% for key, label in fields %}
+            {% set v = gas_data.get(key) %}
+            <tr>
+                <td>{{ label }}<small>{{ key }}</small></td>
+                <td>{{ v if v is defined and v is not none and v != '' else '—' }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+    <div class="empty label">{{ t('gas_table.empty') }}</div>
+    {% endif %}
+</section>
+
+{% if branch_analytics %}
+<section class="card stack">
+    <div class="card-head">
+        <div class="card-title">{{ t('gas.branches_title') }}</div>
+        {% if total_active_k is not none %}
+        <span class="label">{{ t('gas.branch_total_k') }}: <b>{{ '%.3f'|format(total_active_k) }}</b></span>
+        {% endif %}
+    </div>
+    <table class="t">
+        <thead>
+            <tr>
+                <th>{{ t('gas.branch_col_name') }}</th>
+                <th>{{ t('gas.branch_col_state') }}</th>
+                <th>{{ t('gas.branch_col_weight') }}</th>
+                <th>{{ t('gas.branch_col_k') }}</th>
+                <th>{{ t('gas.branch_col_share') }}</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for br in branch_analytics %}
+            <tr>
+                <td>{{ br.name }}</td>
+                <td>{{ t('heat.branch_active') if br.is_active else t('heat.branch_inactive') }}</td>
+                <td>{{ '%.1f'|format(br.heat_weight) }}</td>
+                <td>{% if br.loss_coeff_k is not none %}{{ '%.4f'|format(br.loss_coeff_k) }}{% else %}—{% endif %}</td>
+                <td>{% if br.active_share is not none %}{{ '%.0f'|format(br.active_share * 100) }}%{% else %}—{% endif %}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</section>
+{% endif %}
+
+{% endblock %}

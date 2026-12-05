@@ -46,6 +46,65 @@
     </div>
 </section>
 
+<!-- Heating branches -->
+<section class="card stack">
+    <div class="card-head">
+        <h2 class="card-title">{{ t('heat.branches_title') }}</h2>
+    </div>
+    <p class="label">{{ t('heat.branches_desc') }}</p>
+
+    {% if branch_error_message %}
+    <div class="error-item">{{ branch_error_message }}</div>
+    {% endif %}
+
+    {% if branches %}
+    <div class="stack">
+        {% for b in branches %}
+        {% set has_stats = branch_has_stats.get(b.id, false) %}
+        <div class="branch-row">
+            <form class="branch-edit" action="/api/heating/branches/{{ b.id }}/update" method="post">
+                <input type="text" name="name" class="inp" value="{{ b.name }}" required aria-label="{{ t('heat.branch_name') }}">
+                <input type="number" step="0.1" min="0.1" name="heat_weight" class="inp branch-w" value="{{ b.heat_weight }}" required aria-label="{{ t('heat.branch_weight') }}">
+                <button type="submit" class="btn btn-ghost btn-sm">{{ t('heat.branch_save') }}</button>
+            </form>
+            <div class="branch-actions">
+                <span class="branch-tag {{ 'on' if b.is_active else 'off' }}">
+                    {{ t('heat.branch_active') if b.is_active else t('heat.branch_inactive') }}
+                </span>
+                {% if b.loss_coeff_k is not none %}
+                <span class="label">K={{ '%.3f'|format(b.loss_coeff_k) }}</span>
+                {% endif %}
+                <form action="/api/heating/branches/{{ b.id }}/toggle" method="post">
+                    <button type="submit" class="btn btn-ghost btn-sm">{{ t('heat.branch_toggle') }}</button>
+                </form>
+                <form action="/api/heating/branches/{{ b.id }}/delete" method="post">
+                    <button type="submit" class="btn btn-ghost btn-sm" {% if has_stats %}disabled title="{{ t('heat.branch_delete_locked') }}"{% endif %}>
+                        {{ t('heat.branch_delete_locked') if has_stats else t('heat.branch_delete') }}
+                    </button>
+                </form>
+            </div>
+        </div>
+        {% endfor %}
+    </div>
+    {% else %}
+    <div class="label">{{ t('heat.branches_empty') }}</div>
+    {% endif %}
+
+    <form class="branch-add" action="/api/heating/branches/add" method="post">
+        <div class="fields">
+            <div class="field">
+                <label class="label" for="new_branch_name">{{ t('heat.branch_name') }}</label>
+                <input type="text" id="new_branch_name" name="name" class="inp" required>
+            </div>
+            <div class="field">
+                <label class="label" for="new_branch_weight">{{ t('heat.branch_weight') }}</label>
+                <input type="number" step="0.1" min="0.1" id="new_branch_weight" name="heat_weight" class="inp" value="1.0" required>
+            </div>
+        </div>
+        <button type="submit" class="btn-add">{{ t('heat.branch_add_btn') }}</button>
+    </form>
+</section>
+
 <!-- Cycle comparison: active cycle or latest completed history (climate-role sensors only) -->
 <section class="card">
     <div class="card-head">
@@ -53,6 +112,9 @@
         <h2 class="card-title history">{{ card_title }}</h2>
         {% else %}
         <h2 class="card-title">{{ card_title }}</h2>
+        {% endif %}
+        {% if cycle_branch_names %}
+        <span class="label">{{ cycle_branch_names|join(', ') }}</span>
         {% endif %}
     </div>
 

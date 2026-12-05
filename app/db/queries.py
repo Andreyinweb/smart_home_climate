@@ -5,9 +5,6 @@ Custom application SQL queries.
 
 Centralized location for non-trivial queries (JOINs, subqueries, computed flags).
 Basic table CRUD stays in app/db/crud.py (get, upsert, delete).
-
-Parameters are always bound via "?" placeholders. Dynamic sensor columns
-(temp_<id>, humi_<id>, a_humi_<id>) are built strictly through validated integer builders.
 """
 
 from typing import Iterable
@@ -55,14 +52,25 @@ HEAT_EVENTS_UP_TO = (
     "FROM history_of_heating WHERE id > 0 AND id <= ? ORDER BY id ASC;"
 )
 
+# Branch history snapshots within a cycle ID interval (prev_id, cur_id].
+BRANCH_HISTORY_INTERVAL = (
+    "SELECT id, active_branches, heating_on "
+    "FROM heating_branch_history WHERE id > ? AND id <= ? ORDER BY id ASC;"
+)
+
+# Manual thermometer/hygrometer readings with sensor info (latest first).
+RECENT_MANUAL_READINGS = (
+    "SELECT m.*, s.name AS sensor_name, s.room AS sensor_room "
+    "FROM manual_sensor_readings AS m "
+    "LEFT JOIN name_sensor AS s ON s.id = m.sensor_id "
+    "ORDER BY m.id DESC LIMIT ?;"
+)
+
 
 def build_sensor_graph_range_query(
     sensor_ids: Iterable[int], metric_prefix: str
 ) -> str:
-    """
-    Build a safe SELECT query returning id, timestamp, and <prefix>_<id> columns
-    within [start_ts, end_ts].
-    """
+    """Build a safe SELECT query returning id, timestamp, and <prefix>_<id> columns."""
     if metric_prefix not in _ALLOWED_METRIC_PREFIXES:
         raise ValueError(f"Unsupported graph metric prefix: {metric_prefix!r}")
 
@@ -83,12 +91,7 @@ def build_sensor_graph_range_query(
 
 
 def build_avg_temp_range_query(sensor_id: int, inclusive_start: bool = True) -> str:
-    """
-    Build a safe AVG(temp_<id>) SQL query over a timestamp range.
-
-    :param sensor_id: Positive integer ID from name_sensor.
-    :param inclusive_start: Use '>=' (True) for cumulative month start or '>' (False) for intervals.
-    """
+    """Build a safe AVG(temp_<id>) SQL query over a timestamp range."""
     if isinstance(sensor_id, bool) or not isinstance(sensor_id, int) or sensor_id < 1:
         raise ValueError(f"Invalid sensor_id for temperature query: {sensor_id!r}")
 
@@ -98,4 +101,3 @@ def build_avg_temp_range_query(sensor_id: int, inclusive_start: bool = True) -> 
         f"SELECT AVG({col}) AS res FROM table_sensor_data "
         f"WHERE {col} IS NOT NULL AND timestamp {start_op} ? AND timestamp <= ?;"
     )
-

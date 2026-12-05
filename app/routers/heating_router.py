@@ -15,6 +15,7 @@ from app.dependencies import (
     get_template_path,
     get_templates,
 )
+from app.services import branch_service
 from app.services.climate_service import (
     calculate_climate_metrics,
     get_time_difference_str,
@@ -125,13 +126,10 @@ def _select_main_temp_sensor_id(
     return int(chosen["id"]) if chosen else None
 
 
-@router.get("/heating", response_class=HTMLResponse, summary="Heating control page")
-async def get_heating_page(
-    request: Request,
-    templates: Jinja2Templates = Depends(get_templates),
-) -> Any:
-    """Render manual heating control page with active cycle or latest cycle history."""
-    api_log.info("GET /heating -> opening heating page")
+async def _load_heating_context(
+    branch_error_message: Optional[str] = None,
+) -> Tuple[Optional[Dict[str, Any]], int]:
+    """Build context dict for /heating; returns (context, website_return_time) or (None, return_time) on no data."""
     sys_settings = await get_settings_db()
     website_return_time = getattr(sys_settings, "website_return_time", 60)
 
@@ -147,13 +145,11 @@ async def get_heating_page(
     )
     latest_sensor = dict(latest_sensor_rows[0]) if latest_sensor_rows else None
 
+    branches = await branch_service.list_branches()
+    branch_has_stats = await branch_service.get_branch_stats_flags()
+
     if not latest_sensor:
-        return templates.TemplateResponse(
-            request=request,
-            name=get_template_path("no_data.html", request),
-            context={"website_return_time": website_return_time},
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-        )
+        return None, website_return_time
 
     active_sensors = await _load_active_sensors()
     main_temp_id = _select_main_temp_sensor_id(
@@ -183,13 +179,11 @@ async def get_heating_page(
     heat_after: Optional[Dict[str, Any]] = None
 
     if latest_heat and bool(latest_heating_table.get("status_heating")):
-        # Active heating cycle: compare start row against latest readings.
         heat_active = True
         heat_before = await _load_sensor_row_by_id(latest_heat.get("id"))
         heat_after = latest_sensor
         card_title = t("heat.card_cycle")
     elif latest_heat:
-        # Stopped heating cycle: show latest completed cycle history.
         heat_active = False
         heat_start_id = latest_heat.get("id")
         stop_heat_plus = latest_heat.get("stop_heat_plus") or 0
@@ -201,7 +195,6 @@ async def get_heating_page(
         start_label = heat_before.get("timestamp") if heat_before else "—"
         card_title = t("heat.card_history", ts=start_label)
     else:
-        # Heating has never been started yet.
         heat_active = False
         heat_after = latest_sensor
         card_title = t("heat.card_never")
@@ -293,26 +286,58 @@ async def get_heating_page(
         btn_start_class, btn_stop_class = "btn-start", "btn-disabled"
         btn_start_disabled, btn_stop_disabled = "", "disabled"
 
-    context = {
-        "website_return_time": website_return_time,
-        "minimum_temperature": minimum_temperature,
-        "now_temperature": now_temperature,
-        "maximum_temperature": maximum_temperature,
-        "btn_start_class": btn_start_class,
-        "btn_stop_class": btn_stop_class,
-        "btn_start_disabled": btn_start_disabled,
-        "btn_stop_disabled": btn_stop_disabled,
-        "heat_active": heat_active,
-        "latest_heat_exists": latest_heat_exists,
-        "card_title": card_title,
-        "is_history_title": (not heat_active and latest_heat_exists),
-        "heat_start_time": heat_start_str,
-        "heat_now_time": heat_now_str,
-        "heat_difference_time": heat_difference_time,
-        "heat_comparison_rows": heat_comparison_rows,
-        "heat_initial_rows": heat_initial_rows,
-        "before_humidity_difference": before_humidity_difference,
-    }
+    branch_names_by_id = {int(b["id"]): b["name"] for b in branches}
+    cycle_branch_ids = branch_service.parse_active_branches_json(
+        latest_heat.get("active_branches") if latest_heat else None
+    )
+    cycle_branch_names = [
+        branch_names_by_id.get(bid, f"#{bid}") for bid in sorted(cycle_branch_ids)
+    ]
+
+    return (
+        {
+            "website_return_time": website_return_time,
+            "minimum_temperature": minimum_temperature,
+            "now_temperature": now_temperature,
+            "maximum_temperature": maximum_temperature,
+            "btn_start_class": btn_start_class,
+            "btn_stop_class": btn_stop_class,
+            "btn_start_disabled": btn_start_disabled,
+            "btn_stop_disabled": btn_stop_disabled,
+            "heat_active": heat_active,
+            "latest_heat_exists": latest_heat_exists,
+            "card_title": card_title,
+            "is_history_title": (not heat_active and latest_heat_exists),
+            "heat_start_time": heat_start_str,
+            "heat_now_time": heat_now_str,
+            "heat_difference_time": heat_difference_time,
+            "heat_comparison_rows": heat_comparison_rows,
+            "heat_initial_rows": heat_initial_rows,
+            "before_humidity_difference": before_humidity_difference,
+            "branches": branches,
+            "branch_has_stats": branch_has_stats,
+            "branch_error_message": branch_error_message,
+            "cycle_branch_names": cycle_branch_names,
+        },
+        website_return_time,
+    )
+
+
+@router.get("/heating", response_class=HTMLResponse, summary="Heating control page")
+async def get_heating_page(
+    request: Request,
+    templates: Jinja2Templates = Depends(get_templates),
+) -> Any:
+    """Render manual heating control page with active cycle, latest cycle history, and branches."""
+    api_log.info("GET /heating -> opening heating page")
+    context, website_return_time = await _load_heating_context()
+    if context is None:
+        return templates.TemplateResponse(
+            request=request,
+            name=get_template_path("no_data.html", request),
+            context={"website_return_time": website_return_time},
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
 
     return templates.TemplateResponse(
         request=request,
@@ -338,4 +363,122 @@ async def stop_heating(
     """Force stop heating cycle manually via HeatingController."""
     api_log.info("POST /api/heating/stop -> manual heating stop")
     await heating_ctrl.stop(is_automation=False, stop_forcibly=1)
+    return RedirectResponse(url="/heating", status_code=status.HTTP_303_SEE_OTHER)
+
+
+@router.post("/api/heating/branches/add")
+async def add_heating_branch(
+    request: Request,
+    templates: Jinja2Templates = Depends(get_templates),
+) -> Any:
+    """Create a new dynamic heating branch."""
+    form_data = await request.form()
+    name = str(form_data.get("name", "")).strip()
+    raw_weight = str(form_data.get("heat_weight", "1.0")).strip() or "1.0"
+    is_active = str(form_data.get("is_active", "1")).strip() in ("1", "true", "on")
+
+    try:
+        weight = float(raw_weight)
+        await branch_service.create_branch(
+            name=name, heat_weight=weight, is_active=is_active
+        )
+    except ValueError as exc:
+        context, website_return_time = await _load_heating_context(
+            branch_error_message=str(exc)
+        )
+        if context is None:
+            return templates.TemplateResponse(
+                request=request,
+                name=get_template_path("no_data.html", request),
+                context={"website_return_time": website_return_time},
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        return templates.TemplateResponse(
+            request=request,
+            name=get_template_path("heating.html", request),
+            context=context,
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+
+    return RedirectResponse(url="/heating", status_code=status.HTTP_303_SEE_OTHER)
+
+
+@router.post("/api/heating/branches/{branch_id}/toggle")
+async def toggle_heating_branch(
+    branch_id: int,
+    request: Request,
+    templates: Jinja2Templates = Depends(get_templates),
+) -> Any:
+    """Toggle a heating branch active/inactive state."""
+    try:
+        await branch_service.toggle_branch(branch_id)
+    except ValueError as exc:
+        context, website_return_time = await _load_heating_context(
+            branch_error_message=str(exc)
+        )
+        if context is None:
+            return RedirectResponse(url="/heating", status_code=status.HTTP_303_SEE_OTHER)
+        return templates.TemplateResponse(
+            request=request,
+            name=get_template_path("heating.html", request),
+            context=context,
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+    return RedirectResponse(url="/heating", status_code=status.HTTP_303_SEE_OTHER)
+
+
+@router.post("/api/heating/branches/{branch_id}/update")
+async def update_heating_branch(
+    branch_id: int,
+    request: Request,
+    templates: Jinja2Templates = Depends(get_templates),
+) -> Any:
+    """Update a heating branch name and heat weight."""
+    form_data = await request.form()
+    name = str(form_data.get("name", "")).strip()
+    raw_weight = str(form_data.get("heat_weight", "1.0")).strip() or "1.0"
+    try:
+        weight = float(raw_weight)
+        await branch_service.update_branch(
+            branch_id, name=name, heat_weight=weight
+        )
+    except ValueError as exc:
+        context, _ = await _load_heating_context(branch_error_message=str(exc))
+        if context is None:
+            return RedirectResponse(url="/heating", status_code=status.HTTP_303_SEE_OTHER)
+        return templates.TemplateResponse(
+            request=request,
+            name=get_template_path("heating.html", request),
+            context=context,
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+    return RedirectResponse(url="/heating", status_code=status.HTTP_303_SEE_OTHER)
+
+
+@router.post("/api/heating/branches/{branch_id}/delete")
+async def delete_heating_branch(
+    branch_id: int,
+    request: Request,
+    templates: Jinja2Templates = Depends(get_templates),
+) -> Any:
+    """Delete a heating branch ONLY if no accumulated history/stats exist."""
+    try:
+        await branch_service.delete_branch(branch_id)
+    except ValueError as exc:
+        context, website_return_time = await _load_heating_context(
+            branch_error_message=str(exc)
+        )
+        if context is None:
+            return templates.TemplateResponse(
+                request=request,
+                name=get_template_path("no_data.html", request),
+                context={"website_return_time": website_return_time},
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        return templates.TemplateResponse(
+            request=request,
+            name=get_template_path("heating.html", request),
+            context=context,
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
     return RedirectResponse(url="/heating", status_code=status.HTTP_303_SEE_OTHER)

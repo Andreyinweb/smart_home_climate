@@ -2,26 +2,8 @@
 
 """
 Microclimate calculations, dynamic sensor restoration via sensor_links,
-period statistics persistence in period_link_stats, and in-memory cycle
-climate metrics caching (replacing the removed api_table).
-
-Sensor restoration logic (build_sensor_record):
-- A sensor reading is valid only when both temperature and humidity are present.
-- Active sensors (enabled=1 in name_sensor) with is_real=1 and live BLE readings
-  (and virtual #1 Street when site weather is supplied) are recorded directly.
-- If an active sensor is virtual (is_real=0) or missed BLE polling, its links in
-  sensor_links (target_sensor_id = id) are scanned in ascending priority order to
-  pick the first source_sensor_id available in the current cycle.
-- Temperature diff (target - source) and absolute humidity ratio (target / source)
-  are estimated from historical real pairs and period_link_stats; if history is
-  insufficient, link defaults (temp_offset, temp_gradient_per_m * height_diff,
-  ah_ratio) are used. Restored temperature step is rate-limited against the
-  previous table_sensor_data row.
-- If no linked source sensor is available in the cycle, the previous
-  table_sensor_data reading for that sensor is repeated with a warning log.
-
-Note: DB restoration functions use synchronous sqlite3 calls (app.db.crud).
-Call build_sensor_record via asyncio.to_thread from async contexts.
+auto-calibration, manual non-BLE thermometer readings, branch-aware period
+statistics persistence in period_link_stats, and in-memory cycle climate cache.
 """
 
 import asyncio
@@ -36,6 +18,10 @@ from typing import Any, Dict, Generator, List, NamedTuple, Optional, Set, Tuple
 from app.core.languages import t
 from app.db import crud
 from app.db.connection import get_db_connection
+from app.services.branch_service import (
+    get_active_branch_ids_sync,
+    parse_active_branches_json,
+)
 
 work_log = logging.getLogger("climat_app.climate")
 
@@ -48,7 +34,16 @@ STATE_HEAT = "heating"
 STATE_BOTH = "both"
 STATE_TAIL = "tail"
 
+BRANCH_BOTH_ON = "both_on"
+BRANCH_SOURCE_ONLY = "source_only"
+BRANCH_TARGET_ONLY = "target_only"
+BRANCH_BOTH_OFF = "both_off"
+
 MIN_PAIRS = 3  # minimum real pairs trusted for median/stats
+MIN_CALIBRATION_PAIRS = 20  # minimum real resting pairs required for auto-calibration
+MANUAL_EMA_OLD_WEIGHT = 0.7
+MANUAL_EMA_NEW_WEIGHT = 0.3
+
 FRESH_PAIR_MINUTES = 10  # fresh real pair age threshold
 RECENT_PAIRS_MINUTES = 60  # window for same-state median
 RECENT_PAIRS_MAX = 6  # max pairs used in recent median
@@ -76,6 +71,15 @@ DEFAULT_STEP_LIMITS = {
 _PERIOD_TABLES = {
     STATE_VENT: ("ventilation_table", "status_ventilation", "stop_vent_plus"),
     STATE_HEAT: ("history_of_heating", "status_heating", "stop_heat_plus"),
+}
+
+_SENSOR_COLUMN_TYPES: Dict[str, str] = {
+    "temp": "REAL",
+    "humi": "REAL",
+    "a_humi": "REAL",
+    "dp": "REAL",
+    "voltage": "REAL",
+    "sensor_or_calc": "BOOLEAN",
 }
 
 # In-memory cache of calculated climate metrics for the current polling cycle.
@@ -177,6 +181,7 @@ class _Pair(NamedTuple):
     ratio: Optional[float]  # a_target / a_source
     state: str = STATE_REST
     tail_step: int = 0
+    branch_state: str = BRANCH_BOTH_ON
 
 
 class _Period(NamedTuple):
@@ -208,6 +213,10 @@ def _connection(
             yield own_conn
 
 
+def _now_str() -> str:
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
 def _to_dt(value: Any) -> Optional[datetime]:
     if isinstance(value, datetime):
         return value
@@ -220,7 +229,6 @@ def _to_dt(value: Any) -> Optional[datetime]:
 
 
 def _minutes_between(later: Any, earlier: Any) -> Optional[float]:
-    """Minutes elapsed between two timestamps, or None if incomparable."""
     a, b = _to_dt(later), _to_dt(earlier)
     if a is None or b is None:
         return None
@@ -231,7 +239,6 @@ def _minutes_between(later: Any, earlier: Any) -> Optional[float]:
 
 
 def _age_minutes(now_ts: Any, ts: Any) -> float:
-    """Age in minutes; returns +inf if timestamp cannot be parsed."""
     minutes = _minutes_between(now_ts, ts)
     return float("inf") if minutes is None else minutes
 
@@ -253,23 +260,34 @@ def _percentile(values: List[float], pct: float) -> float:
 
 
 def _pair_from_row(
-    row: Dict[str, Any], target_id: int, source_id: int
+    row: Dict[str, Any],
+    target_id: int,
+    source_id: int,
+    require_humidity: bool = False,
 ) -> Optional[_Pair]:
-    """Build a _Pair for (target_id, source_id) from a table_sensor_data row."""
+    """
+    Build a _Pair for (target_id, source_id) from a table_sensor_data row.
+    Supports temperature-only pairs (ratio=None) unless require_humidity=True.
+    """
     src_t = row.get(f"temp_{source_id}")
     tgt_t = row.get(f"temp_{target_id}")
-    src_h = row.get(f"humi_{source_id}")
-    tgt_h = row.get(f"humi_{target_id}")
-    if src_t is None or tgt_t is None or src_h is None or tgt_h is None:
+    if src_t is None or tgt_t is None:
         return None
 
-    ah_src = _abs_humi(src_t, src_h)
-    ah_tgt = _abs_humi(tgt_t, tgt_h)
+    src_h = row.get(f"humi_{source_id}")
+    tgt_h = row.get(f"humi_{target_id}")
+    if require_humidity and (src_h is None or tgt_h is None):
+        return None
+
     ratio = None
-    if ah_src and ah_tgt:
-        r = ah_tgt / ah_src
-        if RATIO_MIN <= r <= RATIO_MAX:
-            ratio = r
+    if src_h is not None and tgt_h is not None:
+        ah_src = _abs_humi(float(src_t), float(src_h))
+        ah_tgt = _abs_humi(float(tgt_t), float(tgt_h))
+        if ah_src and ah_tgt:
+            r = ah_tgt / ah_src
+            if RATIO_MIN <= r <= RATIO_MAX:
+                ratio = r
+
     return _Pair(
         row["id"],
         row.get("timestamp"),
@@ -280,15 +298,20 @@ def _pair_from_row(
     )
 
 
-def _load_periods(c: sqlite3.Connection) -> List[_Period]:
-    """
-    Load recent ventilation and heating periods.
-    An open period (status=True) is closed right before the next period of the same kind
-    if one exists, guarding against stale open flags after a crash/restart.
-    """
+def _load_periods(
+    c: sqlite3.Connection, limit: Optional[int] = PERIODS_LIMIT
+) -> List[_Period]:
+    """Load recent ventilation and heating periods sorted chronologically."""
     periods: List[_Period] = []
     for kind, (table, status_col, stop_col) in _PERIOD_TABLES.items():
-        rows = crud.get_sync(table, limit=PERIODS_LIMIT, conn=c)
+        try:
+            rows = (
+                crud.get_sync(table, limit=limit, conn=c)
+                if limit is not None
+                else crud.get_sync(table, start=1, order_col="id", order_asc=True, conn=c)
+            )
+        except sqlite3.OperationalError:
+            continue
         rows = sorted(
             (r for r in rows if r.get("id") and r["id"] > 0), key=lambda r: r["id"]
         )
@@ -305,12 +328,7 @@ def _load_periods(c: sqlite3.Connection) -> List[_Period]:
 def _state_at(
     rec_id: int, periods: List[_Period]
 ) -> Tuple[str, int, Optional[_Period]]:
-    """
-    Determine system operating state at table_sensor_data id=rec_id.
-
-    Returns:
-        (state, tail_step, last_ended_period)
-    """
+    """Determine system operating state at table_sensor_data id=rec_id."""
     in_vent = in_heat = False
     last_ended: Optional[_Period] = None
     for p in periods:
@@ -336,11 +354,81 @@ def _state_at(
     return STATE_REST, 0, None
 
 
+def _load_branch_history_map(
+    c: sqlite3.Connection,
+    start_id: Optional[int] = None,
+    stop_id: Optional[int] = None,
+) -> Dict[int, Tuple[Set[int], bool]]:
+    """Load heating_branch_history as {cycle_id: (active_branch_ids, heating_on)}."""
+    try:
+        conds: List[str] = []
+        params: List[Any] = []
+        if start_id is not None:
+            conds.append("id >= ?")
+            params.append(int(start_id))
+        if stop_id is not None:
+            conds.append("id <= ?")
+            params.append(int(stop_id))
+        sql = "SELECT id, active_branches, heating_on FROM heating_branch_history"
+        if conds:
+            sql += " WHERE " + " AND ".join(conds)
+        sql += " ORDER BY id ASC;"
+        rows = crud.query_sync(sql, tuple(params), conn=c)
+        return {
+            int(r["id"]): (
+                parse_active_branches_json(r.get("active_branches")),
+                bool(r.get("heating_on", 0)),
+            )
+            for r in rows
+            if r.get("id") is not None
+        }
+    except sqlite3.OperationalError:
+        return {}
+
+
+def pair_branch_state(
+    row_id: int,
+    target_branch: int,
+    source_branch: int,
+    branch_history_by_id: Dict[int, Tuple[Set[int], bool]],
+    fallback_active_branches: Set[int],
+    fallback_heating_on: bool = True,
+) -> str:
+    """
+    Determine branch pairing state ('both_on', 'source_only', 'target_only', 'both_off')
+    for a (target, source) sensor link at cycle row_id.
+
+    If target_branch or source_branch is 0 (unassigned), it follows overall heating_on.
+    If no branch history row exists for row_id, falls back to current active branches.
+    """
+    entry = branch_history_by_id.get(int(row_id))
+    if entry is not None:
+        active_set, heating_on = entry
+    else:
+        active_set = fallback_active_branches
+        heating_on = fallback_heating_on
+
+    t_on = bool(heating_on) and (target_branch <= 0 or target_branch in active_set)
+    s_on = bool(heating_on) and (source_branch <= 0 or source_branch in active_set)
+
+    if t_on and s_on:
+        return BRANCH_BOTH_ON
+    if s_on and not t_on:
+        return BRANCH_SOURCE_ONLY
+    if t_on and not s_on:
+        return BRANCH_TARGET_ONLY
+    return BRANCH_BOTH_OFF
+
+
 def _load_pairs(
     c: sqlite3.Connection,
     target_id: int,
     source_id: int,
     periods: List[_Period],
+    target_branch: int = 0,
+    source_branch: int = 0,
+    branch_history_by_id: Optional[Dict[int, Tuple[Set[int], bool]]] = None,
+    fallback_active_branches: Optional[Set[int]] = None,
 ) -> List[_Pair]:
     """Load recent real pairs (oldest to newest) where both sensors were live."""
     where_flags = {
@@ -358,26 +446,70 @@ def _load_pairs(
     except sqlite3.OperationalError:
         return []
 
+    if branch_history_by_id is None:
+        min_id = min((int(r["id"]) for r in rows), default=None)
+        max_id = max((int(r["id"]) for r in rows), default=None)
+        branch_history_by_id = (
+            _load_branch_history_map(c, min_id, max_id) if min_id is not None else {}
+        )
+    if fallback_active_branches is None:
+        fallback_active_branches = set(get_active_branch_ids_sync(conn=c))
+
     pairs: List[_Pair] = []
     for row in reversed(rows):
         pair = _pair_from_row(row, target_id, source_id)
         if pair is None:
             continue
         state, tail_step, _ = _state_at(pair.id, periods)
-        pairs.append(pair._replace(state=state, tail_step=tail_step))
+        b_state = pair_branch_state(
+            pair.id,
+            target_branch,
+            source_branch,
+            branch_history_by_id,
+            fallback_active_branches,
+            fallback_heating_on=(state in (STATE_HEAT, STATE_BOTH)),
+        )
+        pairs.append(pair._replace(state=state, tail_step=tail_step, branch_state=b_state))
     return pairs
 
 
 def _load_link_period_stats(
-    c: sqlite3.Connection, link_id: int, period_kind: str
+    c: sqlite3.Connection,
+    link_id: int,
+    period_kind: str,
+    branch_state: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
-    """Load recent closed period_link_stats rows for a given link and period kind."""
+    """
+    Load recent closed period_link_stats rows for a given link, period kind, and optional branch_state.
+    Falls back to any branch_state for (link_id, period_kind) if exact match lacks data.
+    """
+    if branch_state is not None and period_kind == STATE_HEAT:
+        exact_rows = crud.get_sync(
+            "period_link_stats",
+            where={
+                "link_id": link_id,
+                "period_kind": period_kind,
+                "branch_state": branch_state,
+            },
+            order_col="period_id",
+            order_asc=False,
+            limit=PERIODS_FOR_STATS * 3,
+            conn=c,
+        )
+        exact_result: List[Dict[str, Any]] = [
+            r
+            for r in exact_rows
+            if (r.get("real_pairs") or 0) >= MIN_PAIRS and r.get("diff_median") is not None
+        ][:PERIODS_FOR_STATS]
+        if exact_result:
+            return exact_result
+
     rows = crud.get_sync(
         "period_link_stats",
         where={"link_id": link_id, "period_kind": period_kind},
         order_col="period_id",
         order_asc=False,
-        limit=PERIODS_FOR_STATS * 3,
+        limit=PERIODS_FOR_STATS * 4,
         conn=c,
     )
     result: List[Dict[str, Any]] = []
@@ -418,9 +550,15 @@ def _choose_diff_for_link(
     now_ts: Any,
     fallback_diff: float,
     fallback_ratio: float,
+    branch_state: str = BRANCH_BOTH_ON,
 ) -> _Choice:
     """Select temperature diff (target - source) and AH ratio (target / source) by priority."""
     same = [p for p in pairs if p.state == state]
+    if state in (STATE_HEAT, STATE_BOTH):
+        same_branch = [p for p in same if p.branch_state == branch_state]
+        if same_branch:
+            same = same_branch
+
     if same:
         last = same[-1]
         if _age_minutes(now_ts, last.ts) <= FRESH_PAIR_MINUTES:
@@ -440,7 +578,12 @@ def _choose_diff_for_link(
     link_id = int(link["id"])
 
     if state in (STATE_VENT, STATE_HEAT):
-        stats_rows = _load_link_period_stats(c, link_id, state)
+        stats_rows = _load_link_period_stats(
+            c,
+            link_id,
+            state,
+            branch_state=branch_state if state == STATE_HEAT else None,
+        )
         if stats_rows:
             return _Choice(
                 float(statistics.median([r["diff_median"] for r in stats_rows])),
@@ -456,10 +599,22 @@ def _choose_diff_for_link(
                 "period_kind": last_ended.kind,
                 "period_id": last_ended.id,
                 "link_id": link_id,
+                "branch_state": branch_state,
             },
             limit=1,
             conn=c,
         )
+        if not ended_rows:
+            ended_rows = crud.get_sync(
+                "period_link_stats",
+                where={
+                    "period_kind": last_ended.kind,
+                    "period_id": last_ended.id,
+                    "link_id": link_id,
+                },
+                limit=1,
+                conn=c,
+            )
         row = ended_rows[0] if ended_rows else None
         if (
             row
@@ -495,72 +650,76 @@ def _step_limits(pairs: List[_Pair]) -> Dict[str, float]:
 
 
 def _limit_step(new: float, prev: Optional[float], limit: float, steps: int) -> float:
-    """Clamp temperature change relative to previous record within limit * steps."""
     if prev is None:
         return new
     max_delta = limit * max(1, steps)
     return min(max(new, prev - max_delta), prev + max_delta)
 
 
-# --- Period link statistics calculation ---
+# --- Period link statistics calculation (branch-aware) ---
 
 
-def _compute_period_link_stats(
+def _compute_period_link_stats_rows(
     c: sqlite3.Connection,
     kind: str,
     start: int,
     end: int,
     link: Dict[str, Any],
-) -> Dict[str, Any]:
-    """Compute statistics for a single sensor link over closed period [start, end]."""
+    sensor_branches: Optional[Dict[int, int]] = None,
+    branch_history_by_id: Optional[Dict[int, Tuple[Set[int], bool]]] = None,
+    fallback_active_branches: Optional[Set[int]] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Compute branch-aware statistics rows for a single sensor link over closed period [start, end].
+    For heating periods, groups pairs by branch_state ('both_on', 'source_only', 'target_only', 'both_off').
+    For ventilation periods, records a single 'both_on' row.
+    """
     target_id = int(link["target_sensor_id"])
     source_id = int(link["source_sensor_id"])
     link_id = int(link["id"])
+
+    if sensor_branches is None:
+        s_rows = crud.get_sync("name_sensor", start=1, conn=c)
+        sensor_branches = {int(s["id"]): int(s.get("branch", 0) or 0) for s in s_rows}
+
+    target_branch = sensor_branches.get(target_id, 0)
+    source_branch = sensor_branches.get(source_id, 0)
+
+    if kind == STATE_HEAT and branch_history_by_id is None:
+        branch_history_by_id = _load_branch_history_map(c, start, end)
+    if kind == STATE_HEAT and fallback_active_branches is None:
+        fallback_active_branches = set(get_active_branch_ids_sync(conn=c))
 
     where_flags = {
         f"sensor_or_calc_{target_id}": 1,
         f"sensor_or_calc_{source_id}": 1,
     }
-    stats: Dict[str, Any] = {
-        "period_kind": kind,
-        "period_id": start,
-        "link_id": link_id,
-        "real_pairs": 0,
-        "start_diff": None,
-        "diff_before": None,
-        "diff_median": None,
-        "diff_end": None,
-        "ah_ratio_median": None,
-    }
+
+    def _empty_stat(b_state: str) -> Dict[str, Any]:
+        return {
+            "period_kind": kind,
+            "period_id": start,
+            "link_id": link_id,
+            "branch_state": b_state,
+            "real_pairs": 0,
+            "start_diff": None,
+            "diff_before": None,
+            "diff_median": None,
+            "diff_end": None,
+            "ah_ratio_median": None,
+        }
 
     try:
         rows = crud.get_sync(
             "table_sensor_data", where=where_flags, start=start, stop=end, conn=c
         )
     except sqlite3.OperationalError:
-        return stats
-
-    pairs = [
-        p
-        for p in (_pair_from_row(r, target_id, source_id) for r in rows)
-        if p is not None
-    ]
-    stats["real_pairs"] = len(pairs)
+        return [_empty_stat(BRANCH_BOTH_ON)]
 
     start_rows = crud.get_sync("table_sensor_data", pk=start, conn=c)
-    if start_rows:
-        start_pair = _pair_from_row(start_rows[0], target_id, source_id)
-        if start_pair is not None:
-            stats["start_diff"] = round(start_pair.diff, 2)
-
-    if len(pairs) < MIN_PAIRS:
-        return stats
-
-    stats["diff_median"] = round(float(statistics.median([p.diff for p in pairs])), 2)
-    stats["diff_end"] = round(pairs[-1].diff, 2)
-    ratios = [p.ratio for p in pairs if p.ratio is not None]
-    if ratios:
-        stats["ah_ratio_median"] = round(float(statistics.median(ratios)), 3)
+    start_pair = (
+        _pair_from_row(start_rows[0], target_id, source_id) if start_rows else None
+    )
 
     before_rows = crud.get_sync(
         "table_sensor_data",
@@ -575,24 +734,71 @@ def _compute_period_link_stats(
         for p in (_pair_from_row(r, target_id, source_id) for r in before_rows)
         if p is not None
     ][:BEFORE_PAIRS]
-    if before:
-        stats["diff_before"] = round(
-            float(statistics.median([p.diff for p in before])), 2
-        )
+    diff_before_val = (
+        round(float(statistics.median([p.diff for p in before])), 2) if before else None
+    )
 
-    return stats
+    grouped_pairs: Dict[str, List[_Pair]] = {}
+    for r in rows:
+        pair = _pair_from_row(r, target_id, source_id)
+        if pair is None:
+            continue
+        if kind == STATE_HEAT:
+            b_state = pair_branch_state(
+                int(r["id"]),
+                target_branch,
+                source_branch,
+                branch_history_by_id or {},
+                fallback_active_branches or set(),
+                fallback_heating_on=True,
+            )
+        else:
+            b_state = BRANCH_BOTH_ON
+        grouped_pairs.setdefault(b_state, []).append(pair)
+
+    if not grouped_pairs:
+        st = _empty_stat(BRANCH_BOTH_ON)
+        if start_pair is not None:
+            st["start_diff"] = round(start_pair.diff, 2)
+        return [st]
+
+    results: List[Dict[str, Any]] = []
+    for b_state, pairs in grouped_pairs.items():
+        st = _empty_stat(b_state)
+        st["real_pairs"] = len(pairs)
+        if start_pair is not None:
+            st["start_diff"] = round(start_pair.diff, 2)
+        if len(pairs) >= MIN_PAIRS:
+            st["diff_median"] = round(float(statistics.median([p.diff for p in pairs])), 2)
+            st["diff_end"] = round(pairs[-1].diff, 2)
+            ratios = [p.ratio for p in pairs if p.ratio is not None]
+            if ratios:
+                st["ah_ratio_median"] = round(float(statistics.median(ratios)), 3)
+            st["diff_before"] = diff_before_val
+        results.append(st)
+
+    return results
+
+
+def _compute_period_link_stats(
+    c: sqlite3.Connection,
+    kind: str,
+    start: int,
+    end: int,
+    link: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Single-row compatibility helper returning primary branch_state stats."""
+    rows = _compute_period_link_stats_rows(c, kind, start, end, link)
+    for r in rows:
+        if r.get("branch_state") == BRANCH_BOTH_ON:
+            return r
+    return rows[0]
 
 
 def refresh_period_stats(
     conn: Optional[sqlite3.Connection] = None, limit: int = STATS_REFRESH_LIMIT
 ) -> int:
-    """
-    Lazily compute and persist period_link_stats rows for closed ventilation and heating
-    periods that are missing statistics for any configured sensor_links entry.
-
-    Returns:
-        Number of period-link stats rows written.
-    """
+    """Lazily compute and persist branch-aware period_link_stats rows for closed periods."""
     done = 0
     try:
         with _connection(conn) as c:
@@ -607,11 +813,17 @@ def refresh_period_stats(
             if last_id <= 0:
                 return 0
 
+            s_rows = crud.get_sync("name_sensor", start=1, conn=c)
+            sensor_branches = {
+                int(s["id"]): int(s.get("branch", 0) or 0) for s in s_rows
+            }
+            active_branches_set = set(get_active_branch_ids_sync(conn=c))
+
             existing_rows = crud.query_sync(
                 "SELECT period_kind, period_id, link_id FROM period_link_stats;",
                 conn=c,
             )
-            existing_keys: Set[Tuple[str, int, int]] = {
+            existing_triples: Set[Tuple[str, int, int]] = {
                 (r["period_kind"], int(r["period_id"]), int(r["link_id"]))
                 for r in existing_rows
             }
@@ -637,15 +849,29 @@ def refresh_period_stats(
                     missing_links = [
                         lk
                         for lk in links
-                        if (kind, start, int(lk["id"])) not in existing_keys
+                        if (kind, start, int(lk["id"])) not in existing_triples
                     ]
                     if not missing_links:
                         continue
 
+                    b_hist = (
+                        _load_branch_history_map(c, start, end)
+                        if kind == STATE_HEAT
+                        else {}
+                    )
                     for lk in missing_links:
-                        stats = _compute_period_link_stats(c, kind, start, end, lk)
-                        to_upsert.append(stats)
-                        existing_keys.add((kind, start, int(lk["id"])))
+                        stats_rows = _compute_period_link_stats_rows(
+                            c,
+                            kind,
+                            start,
+                            end,
+                            lk,
+                            sensor_branches=sensor_branches,
+                            branch_history_by_id=b_hist,
+                            fallback_active_branches=active_branches_set,
+                        )
+                        to_upsert.extend(stats_rows)
+                        existing_triples.add((kind, start, int(lk["id"])))
 
                     periods_processed += 1
                     if periods_processed >= limit:
@@ -654,11 +880,11 @@ def refresh_period_stats(
             if to_upsert:
                 sql = (
                     "INSERT INTO period_link_stats "
-                    "(period_kind, period_id, link_id, real_pairs, start_diff, "
+                    "(period_kind, period_id, link_id, branch_state, real_pairs, start_diff, "
                     "diff_before, diff_median, diff_end, ah_ratio_median) "
-                    "VALUES (:period_kind, :period_id, :link_id, :real_pairs, :start_diff, "
+                    "VALUES (:period_kind, :period_id, :link_id, :branch_state, :real_pairs, :start_diff, "
                     ":diff_before, :diff_median, :diff_end, :ah_ratio_median) "
-                    "ON CONFLICT(period_kind, period_id, link_id) DO UPDATE SET "
+                    "ON CONFLICT(period_kind, period_id, link_id, branch_state) DO UPDATE SET "
                     "real_pairs = excluded.real_pairs, "
                     "start_diff = excluded.start_diff, "
                     "diff_before = excluded.diff_before, "
@@ -680,15 +906,446 @@ def refresh_period_stats(
     return done
 
 
+# --- Auto-calibration & Physical Sensor Transfer Wizard ---
+
+
+def _collect_rest_real_pairs_for_link(
+    c: sqlite3.Connection,
+    target_id: int,
+    source_id: int,
+    periods: List[_Period],
+    max_rows: int = HISTORY_LIMIT * 4,
+) -> List[_Pair]:
+    """Load real resting-state pairs (sensor_or_calc=1 on both sides) for calibration."""
+    where_flags = {
+        f"sensor_or_calc_{target_id}": 1,
+        f"sensor_or_calc_{source_id}": 1,
+    }
+    try:
+        rows = crud.get_sync(
+            "table_sensor_data",
+            where=where_flags,
+            order_asc=False,
+            limit=max_rows,
+            conn=c,
+        )
+    except sqlite3.OperationalError:
+        return []
+
+    rest_pairs: List[_Pair] = []
+    for r in reversed(rows):
+        pair = _pair_from_row(r, target_id, source_id)
+        if pair is None:
+            continue
+        state, _, _ = _state_at(pair.id, periods)
+        if state == STATE_REST:
+            rest_pairs.append(pair)
+    return rest_pairs
+
+
+def get_calibration_readiness_sync(
+    conn: Optional[sqlite3.Connection] = None,
+    min_pairs: int = MIN_CALIBRATION_PAIRS,
+) -> Dict[int, Dict[str, Any]]:
+    """Return {link_id: {'rest_pairs': int, 'ready': bool, 'min_pairs': int, 'need': int}}."""
+    with _connection(conn) as c:
+        try:
+            links = crud.get_sync("sensor_links", start=1, order_col="id", conn=c)
+        except sqlite3.OperationalError:
+            return {}
+        if not links:
+            return {}
+        periods = _load_periods(c, limit=2000)
+        result: Dict[int, Dict[str, Any]] = {}
+        for lk in links:
+            lid = int(lk["id"])
+            rest_pairs = _collect_rest_real_pairs_for_link(
+                c,
+                int(lk["target_sensor_id"]),
+                int(lk["source_sensor_id"]),
+                periods,
+            )
+            cnt = len(rest_pairs)
+            result[lid] = {
+                "rest_pairs": cnt,
+                "ready": cnt >= min_pairs,
+                "min_pairs": min_pairs,
+                "need": max(0, min_pairs - cnt),
+            }
+        return result
+
+
+def calibrate_sensor_links_sync(
+    conn: Optional[sqlite3.Connection] = None,
+    link_id: Optional[int] = None,
+    min_pairs: int = MIN_CALIBRATION_PAIRS,
+) -> int:
+    """
+    Auto-calibrate sensor_links from historical live resting pairs.
+    Sets temp_offset, resets temp_gradient_per_m=0.0, updates ah_ratio when valid,
+    and records auto_calibrated_at and calibration_pairs.
+    """
+    with _connection(conn) as c:
+        if link_id is not None:
+            links = crud.get_sync("sensor_links", pk=link_id, pk_col="id", conn=c)
+        else:
+            links = crud.get_sync(
+                "sensor_links", start=1, order_col="id", order_asc=True, conn=c
+            )
+        if not links:
+            return 0
+
+        periods = _load_periods(c, limit=2000)
+        now_str = _now_str()
+        updated = 0
+
+        for lk in links:
+            lid = int(lk["id"])
+            rest_pairs = _collect_rest_real_pairs_for_link(
+                c,
+                int(lk["target_sensor_id"]),
+                int(lk["source_sensor_id"]),
+                periods,
+            )
+            if len(rest_pairs) < min_pairs:
+                continue
+
+            new_offset = round(float(statistics.median([p.diff for p in rest_pairs])), 3)
+            ratios = [p.ratio for p in rest_pairs if p.ratio is not None]
+            new_ratio = (
+                round(
+                    min(RATIO_MAX, max(RATIO_MIN, float(statistics.median(ratios)))),
+                    3,
+                )
+                if ratios
+                else float(lk.get("ah_ratio") or 1.0)
+            )
+
+            patch = {
+                "id": lid,
+                "temp_offset": new_offset,
+                "temp_gradient_per_m": 0.0,
+                "ah_ratio": new_ratio,
+                "auto_calibrated_at": now_str,
+                "calibration_pairs": len(rest_pairs),
+            }
+            crud.update_sync("sensor_links", [patch], pk_col="id", conn=c)
+            updated += 1
+            work_log.info(
+                f"Auto-calibrated link #{lid}: offset={new_offset:.2f}°C, ah_ratio={new_ratio:.3f} ({len(rest_pairs)} pairs).",
+                extra={
+                    "i18n_key": "log.auto_calibrated",
+                    "i18n_params": {
+                        "id": lid,
+                        "offset": new_offset,
+                        "ratio": new_ratio,
+                        "pairs": len(rest_pairs),
+                    },
+                },
+            )
+
+        if updated > 0:
+            invalidate_climate_cache()
+        return updated
+
+
+def transfer_physical_sensor_sync(
+    *,
+    old_sensor_id: int,
+    new_name: str,
+    new_mac: str,
+    new_room: Optional[str] = None,
+    new_height: float = 0.0,
+    new_role: str = "temperature_humidity",
+    new_branch: int = 0,
+    link_as_virtual: bool = True,
+    update_heating_pointers: bool = True,
+    conn: Optional[sqlite3.Connection] = None,
+) -> Dict[str, Any]:
+    """
+    Atomically transfer a physical BLE sensor to a new room:
+      1. Auto-calibrate existing links referencing old_sensor_id (if enough rest pairs).
+      2. Create new physical sensor entry (new_id) in name_sensor + dynamic columns in table_sensor_data.
+      3. Switch old_sensor_id to virtual (is_real=0, mac=NULL) preserving its ID and history.
+      4. Optionally create a 'virtual' link old_sensor_id <- new_id.
+      5. Optionally move heating_table.name_id_temp / name_id_humi from old_sensor_id to new_id.
+    """
+    with _connection(conn) as c:
+        if old_sensor_id < 2:
+            raise ValueError(t("sensors.err_transfer_not_real"))
+
+        old_rows = crud.get_sync("name_sensor", pk=old_sensor_id, pk_col="id", conn=c)
+        if not old_rows:
+            raise ValueError(t("sensors.err_transfer_not_real"))
+        old_sensor = dict(old_rows[0])
+        if not bool(old_sensor.get("is_real", 1)):
+            raise ValueError(t("sensors.err_transfer_not_real"))
+
+        now_str = _now_str()
+
+        # 1. Calibrate existing links targeting old_sensor_id before switching it to virtual.
+        existing_links = crud.get_sync(
+            "sensor_links",
+            where={"target_sensor_id": old_sensor_id},
+            order_col="priority",
+            order_asc=True,
+            conn=c,
+        )
+        calibrated_count = 0
+        for lk in existing_links:
+            calibrated_count += calibrate_sensor_links_sync(
+                conn=c, link_id=int(lk["id"]), min_pairs=MIN_CALIBRATION_PAIRS
+            )
+
+        # 2. Allocate new sensor ID and insert physical sensor record.
+        all_sensors = crud.get_sync("name_sensor", start=1, order_col="id", conn=c)
+        new_id = max((int(s["id"]) for s in all_sensors), default=1) + 1
+
+        new_sensor_row = {
+            "id": new_id,
+            "name": str(new_name).strip(),
+            "mac": str(new_mac).strip().replace("-", ":").upper(),
+            "room": str(new_room).strip() if new_room and str(new_room).strip() else None,
+            "height": float(new_height or 0.0),
+            "role": str(new_role or "temperature_humidity"),
+            "is_real": True,
+            "branch": int(new_branch or 0),
+            "sort_order": new_id,
+            "enabled": True,
+            "updated_at": now_str,
+        }
+        crud.upsert_sync("name_sensor", [new_sensor_row], pk_col="id", conn=c)
+
+        # Add dynamic table_sensor_data columns for new_id.
+        new_cols = {
+            f"{prefix}_{new_id}": sql_type
+            for prefix, sql_type in _SENSOR_COLUMN_TYPES.items()
+        }
+        crud.add_columns_sync("table_sensor_data", new_cols, conn=c)
+
+        # 3. Convert old_sensor_id to virtual (is_real=0, mac=NULL).
+        old_sensor["is_real"] = False
+        old_sensor["mac"] = None
+        old_sensor["updated_at"] = now_str
+        crud.upsert_sync("name_sensor", [old_sensor], pk_col="id", conn=c)
+
+        # 4. Optionally create virtual link old_sensor_id <- new_id.
+        if link_as_virtual:
+            already = crud.get_sync(
+                "sensor_links",
+                where={
+                    "target_sensor_id": old_sensor_id,
+                    "source_sensor_id": new_id,
+                    "link_type": "virtual",
+                },
+                conn=c,
+            )
+            if not already:
+                max_prio = max(
+                    (int(lk.get("priority", 1) or 1) for lk in existing_links),
+                    default=0,
+                )
+                crud.query_sync(
+                    "INSERT INTO sensor_links "
+                    "(target_sensor_id, source_sensor_id, link_type, temp_offset, "
+                    "temp_gradient_per_m, ah_ratio, priority) "
+                    "VALUES (?, ?, 'virtual', 0.0, 0.0, 1.0, ?);",
+                    (old_sensor_id, new_id, max_prio + 1),
+                    conn=c,
+                )
+
+        # 5. Optionally update heating_table pointers from old_sensor_id to new_id.
+        if update_heating_pointers:
+            h_rows = crud.get_sync("heating_table", pk=1, pk_col="id", conn=c)
+            if h_rows:
+                h_patch: Dict[str, Any] = {"id": 1}
+                if h_rows[0].get("name_id_temp") == old_sensor_id:
+                    h_patch["name_id_temp"] = new_id
+                if h_rows[0].get("name_id_humi") == old_sensor_id:
+                    h_patch["name_id_humi"] = new_id
+                if len(h_patch) > 1:
+                    h_patch["updated_at"] = now_str
+                    crud.update_sync("heating_table", [h_patch], pk_col="id", conn=c)
+
+        invalidate_climate_cache()
+        work_log.info(
+            f"Transferred physical sensor #{old_sensor_id} -> virtual, created physical #{new_id}.",
+            extra={
+                "i18n_key": "log.sensor_transferred",
+                "i18n_params": {"old_id": old_sensor_id, "new_id": new_id},
+            },
+        )
+        return {
+            "old_sensor_id": old_sensor_id,
+            "new_sensor_id": new_id,
+            "calibrated_links": calibrated_count,
+        }
+
+
+# --- Manual Non-BLE Thermometer & Hygrometer Readings ---
+
+
+def record_manual_reading_sync(
+    *,
+    sensor_id: int,
+    temp: float,
+    humi: Optional[float] = None,
+    timestamp: Optional[str] = None,
+    notes: Optional[str] = None,
+    conn: Optional[sqlite3.Connection] = None,
+) -> Dict[str, Any]:
+    """
+    Record a manual reading from an ordinary (non-BLE) thermometer/hygrometer for a virtual sensor.
+
+    Persists an audit row in manual_sensor_readings. Only when the corresponding cycle
+    system_state is 'rest', applies smooth EMA calibration updates (0.7*old + 0.3*measured)
+    to matching sensor_links (skipping heating/ventilation/both/tail so rest baselines
+    are never skewed).
+    """
+    with _connection(conn) as c:
+        if sensor_id < 2:
+            raise ValueError(t("sensors.err_manual_not_virtual"))
+        s_rows = crud.get_sync("name_sensor", pk=sensor_id, pk_col="id", conn=c)
+        if not s_rows or bool(s_rows[0].get("is_real", 1)):
+            raise ValueError(t("sensors.err_manual_not_virtual"))
+
+        temp_val = round(float(temp), 2)
+        humi_val = round(float(humi), 2) if humi is not None else None
+        a_humi_val = _abs_humi(temp_val, humi_val) if humi_val is not None else None
+
+        now_str = _now_str()
+        clean_ts = str(timestamp).strip() if timestamp and str(timestamp).strip() else None
+
+        # Match nearest/corresponding cycle in table_sensor_data.
+        cycle_row: Optional[Dict[str, Any]] = None
+        if clean_ts:
+            cand_rows = crud.query_sync(
+                "SELECT * FROM table_sensor_data WHERE timestamp <= ? ORDER BY timestamp DESC, id DESC LIMIT 1;",
+                (clean_ts,),
+                conn=c,
+            )
+            if cand_rows:
+                cycle_row = cand_rows[0]
+        if cycle_row is None:
+            latest_rows = crud.get_sync("table_sensor_data", limit=1, conn=c)
+            cycle_row = latest_rows[0] if latest_rows else None
+
+        cycle_id = int(cycle_row["id"]) if cycle_row and cycle_row.get("id") else None
+        record_ts = clean_ts or (
+            str(cycle_row["timestamp"]) if cycle_row and cycle_row.get("timestamp") else now_str
+        )
+
+        periods = _load_periods(c)
+        if cycle_id is not None:
+            system_state, _, _ = _state_at(cycle_id, periods)
+        else:
+            system_state = STATE_REST
+
+        applied_calibration = False
+        if system_state == STATE_REST and cycle_row is not None:
+            links = crud.get_sync(
+                "sensor_links",
+                where={"target_sensor_id": sensor_id},
+                order_col="priority",
+                order_asc=True,
+                conn=c,
+            )
+            for lk in links:
+                src_id = int(lk["source_sensor_id"])
+                src_t = cycle_row.get(f"temp_{src_id}")
+                if src_t is None:
+                    continue
+
+                measured_diff = temp_val - float(src_t)
+                old_offset = float(lk.get("temp_offset") or 0.0)
+                new_offset = round(
+                    MANUAL_EMA_OLD_WEIGHT * old_offset
+                    + MANUAL_EMA_NEW_WEIGHT * measured_diff,
+                    3,
+                )
+
+                new_ratio = float(lk.get("ah_ratio") or 1.0)
+                if a_humi_val is not None and cycle_row.get(f"humi_{src_id}") is not None:
+                    src_ah = _abs_humi(float(src_t), float(cycle_row[f"humi_{src_id}"]))
+                    if src_ah and src_ah > 0:
+                        measured_ratio = a_humi_val / src_ah
+                        if RATIO_MIN <= measured_ratio <= RATIO_MAX:
+                            new_ratio = round(
+                                MANUAL_EMA_OLD_WEIGHT * new_ratio
+                                + MANUAL_EMA_NEW_WEIGHT * measured_ratio,
+                                3,
+                            )
+
+                crud.update_sync(
+                    "sensor_links",
+                    [
+                        {
+                            "id": int(lk["id"]),
+                            "temp_offset": new_offset,
+                            "temp_gradient_per_m": 0.0,
+                            "ah_ratio": new_ratio,
+                            "auto_calibrated_at": now_str,
+                            "calibration_pairs": int(lk.get("calibration_pairs") or 0) + 1,
+                        }
+                    ],
+                    pk_col="id",
+                    conn=c,
+                )
+                applied_calibration = True
+
+        clean_notes = str(notes).strip() if notes and str(notes).strip() else None
+        crud.query_sync(
+            "INSERT INTO manual_sensor_readings "
+            "(sensor_id, timestamp, cycle_id, temp, humi, a_humi, system_state, applied_calibration, notes, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);",
+            (
+                sensor_id,
+                record_ts,
+                cycle_id,
+                temp_val,
+                humi_val,
+                a_humi_val,
+                system_state,
+                1 if applied_calibration else 0,
+                clean_notes,
+                now_str,
+            ),
+            conn=c,
+        )
+
+        if applied_calibration:
+            invalidate_climate_cache()
+
+        work_log.info(
+            f"Manual reading saved for sensor #{sensor_id}: T={temp_val}°C (state={system_state}, calibrated={applied_calibration}).",
+            extra={
+                "i18n_key": "log.manual_reading_recorded",
+                "i18n_params": {
+                    "id": sensor_id,
+                    "temp": temp_val,
+                    "state": system_state,
+                    "applied": applied_calibration,
+                },
+            },
+        )
+        return {
+            "sensor_id": sensor_id,
+            "timestamp": record_ts,
+            "cycle_id": cycle_id,
+            "temp": temp_val,
+            "humi": humi_val,
+            "a_humi": a_humi_val,
+            "system_state": system_state,
+            "applied_calibration": applied_calibration,
+        }
+
+
 # --- Dynamic sensor record construction ---
 
 
 def _has_valid_reading(entry: Optional[Dict[str, Any]]) -> bool:
-    """Return True if raw reading contains both temperature and humidity."""
     return bool(
-        entry
-        and entry.get("temp") is not None
-        and entry.get("humi") is not None
+        entry and entry.get("temp") is not None and entry.get("humi") is not None
     )
 
 
@@ -700,7 +1357,6 @@ def _write_sensor_fields(
     voltage: float,
     is_real_reading: bool,
 ) -> None:
-    """Populate dynamic table_sensor_data columns for sensor id=sid."""
     t_val = round(float(temp), 2) if temp is not None else None
     h_val = round(float(humi), 2) if humi is not None else None
     data[f"temp_{sid}"] = t_val
@@ -725,10 +1381,13 @@ def _restore_sensor_from_link(
     periods: List[_Period],
     prev: Optional[Dict[str, Any]],
     now_ts: Any,
+    active_branches: Optional[Set[int]] = None,
 ) -> Tuple[float, Optional[float]]:
     """Restore target sensor temperature and humidity from a live/available source sensor."""
     target_id = int(target_sensor["id"])
     source_id = int(source_sensor["id"])
+    target_branch = int(target_sensor.get("branch", 0) or 0)
+    source_branch = int(source_sensor.get("branch", 0) or 0)
     target_name = str(target_sensor.get("name") or f"id={target_id}")
     source_name = str(source_sensor.get("name") or f"id={source_id}")
 
@@ -741,13 +1400,38 @@ def _restore_sensor_from_link(
     raw_ratio = float(link.get("ah_ratio") or 1.0)
     fallback_ratio = raw_ratio if raw_ratio > 0 else 1.0
 
+    if active_branches is None:
+        active_branches = set(get_active_branch_ids_sync(conn=c))
+
     if prev is None:
         choice = _Choice(fallback_diff, fallback_ratio, "link_defaults_no_history")
         state = STATE_REST
         limit: Optional[float] = None
     else:
-        pairs = _load_pairs(c, target_id, source_id, periods)
-        state, tail_step, last_ended = _state_at(int(prev["id"]) + 1, periods)
+        next_id = int(prev["id"]) + 1
+        state, tail_step, last_ended = _state_at(next_id, periods)
+
+        heating_now = state in (STATE_HEAT, STATE_BOTH)
+        t_on = heating_now and (target_branch <= 0 or target_branch in active_branches)
+        s_on = heating_now and (source_branch <= 0 or source_branch in active_branches)
+        if t_on and s_on:
+            current_branch_state = BRANCH_BOTH_ON
+        elif s_on and not t_on:
+            current_branch_state = BRANCH_SOURCE_ONLY
+        elif t_on and not s_on:
+            current_branch_state = BRANCH_TARGET_ONLY
+        else:
+            current_branch_state = BRANCH_BOTH_OFF
+
+        pairs = _load_pairs(
+            c,
+            target_id,
+            source_id,
+            periods,
+            target_branch=target_branch,
+            source_branch=source_branch,
+            fallback_active_branches=active_branches,
+        )
         choice = _choose_diff_for_link(
             c,
             link,
@@ -758,6 +1442,7 @@ def _restore_sensor_from_link(
             now_ts,
             fallback_diff,
             fallback_ratio,
+            branch_state=current_branch_state,
         )
         limit = _step_limits(pairs)[state]
 
@@ -793,7 +1478,6 @@ def _fill_sensor_from_previous(
     sensor: Dict[str, Any],
     prev: Optional[Dict[str, Any]],
 ) -> None:
-    """Repeat previous table_sensor_data values for a sensor when no linked source is available."""
     sid = int(sensor["id"])
     name = str(sensor.get("name") or f"id={sid}")
     if prev is not None:
@@ -823,18 +1507,7 @@ def build_sensor_record(
     timestamp: Optional[str] = None,
     conn: Optional[sqlite3.Connection] = None,
 ) -> Dict[str, Any]:
-    """
-    Build a row dictionary matching the dynamic table_sensor_data schema.
-
-    Args:
-        raw_sensor_data: Mapping {sensor_id: {"temp": float, "humi": float, "voltage": float, "sensor_or_calc": bool}}.
-                         May include BLE readings and virtual #1 Street weather reading.
-        timestamp: Cycle timestamp string (YYYY-MM-DD HH:MM:SS). Defaults to current time.
-        conn: Optional external SQLite connection.
-
-    Returns:
-        Dictionary ready for crud.upsert("table_sensor_data", ...).
-    """
+    """Build a row dictionary matching the dynamic table_sensor_data schema."""
     ts_str = timestamp or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     now_dt = _to_dt(ts_str) or datetime.now()
 
@@ -864,7 +1537,6 @@ def build_sensor_record(
         last_rows = crud.get_sync("table_sensor_data", conn=c)
         prev = last_rows[0] if last_rows else None
 
-        # Pass 1: record sensors with direct readings in this cycle.
         available_values: Dict[int, Tuple[float, float]] = {}
         missing_sensors: List[Dict[str, Any]] = []
 
@@ -873,8 +1545,6 @@ def build_sensor_record(
             is_real_sensor = bool(sensor.get("is_real", 1))
             entry = raw_sensor_data.get(sid)
 
-            # Physical sensors (is_real=1) require live BLE values;
-            # virtual #1 Street uses weather-site entry directly when supplied.
             can_use_direct = _has_valid_reading(entry) and (
                 is_real_sensor or sid == 1
             )
@@ -892,10 +1562,10 @@ def build_sensor_record(
             else:
                 missing_sensors.append(sensor)
 
-        # Pass 2: restore virtual or unresponsive sensors via sensor_links (supporting chains).
         if missing_sensors:
             refresh_period_stats(c)
             periods = _load_periods(c)
+            active_branches = set(get_active_branch_ids_sync(conn=c))
             remaining = list(missing_sensors)
 
             while remaining:
@@ -926,6 +1596,7 @@ def build_sensor_record(
                         periods,
                         prev,
                         now_dt,
+                        active_branches=active_branches,
                     )
                     _write_sensor_fields(data, sid, t_restored, h_restored, 0.0, False)
                     if t_restored is not None and h_restored is not None:
@@ -936,24 +1607,19 @@ def build_sensor_record(
                 if not progressed:
                     break
 
-            # Pass 3: fallback to previous table_sensor_data row if no source was available.
             for sensor in remaining:
                 _fill_sensor_from_previous(data, sensor, prev)
 
     return data
 
 
-# --- On-demand & cycle-cached climate calculations (replaces api_table) ---
+# --- On-demand & cycle-cached climate calculations ---
 
 
 def _select_climate_sensors(
     sensors: List[Dict[str, Any]],
     heating_row: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Optional[int], Optional[int], Optional[int]]:
-    """
-    Pick (street_id, temp_id, humi_id) from active name_sensor rows,
-    prioritizing heating_table.name_id_temp / name_id_humi with role fallback.
-    """
     active = sorted(
         (s for s in sensors if bool(s.get("enabled", 1))),
         key=lambda r: (int(r.get("sort_order", 0) or 0), int(r["id"])),
@@ -1028,10 +1694,7 @@ def calculate_climate_metrics(
     cache: bool = True,
     heating_row: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """
-    Calculate derived microclimate, ventilation, and heating simulation metrics
-    for a sensor_data row and optionally cache them in memory for the current cycle.
-    """
+    """Calculate derived microclimate, ventilation, and heating simulation metrics."""
     global _cycle_climate_cache
 
     if sensors is None or heating_row is None:
@@ -1079,7 +1742,6 @@ def calculate_climate_metrics(
                 _sensor_num(sensor_data, "humi", sid),
             )
 
-    # Use humidity-role sensor AH (fallback to main temp sensor AH) vs outdoor AH.
     indoor_ah_ref = a_humi if humi_id is not None else a_main
     indoor_temp_ref = t_humi if humi_id is not None else t_main
     humidity_diff = round(indoor_ah_ref - a_street, 2)
@@ -1182,9 +1844,7 @@ def calculate_climate_metrics(
                     "a_humi": a_s,
                 }
 
-    resolved_row_id = (
-        row_id if row_id is not None else sensor_data.get("id")
-    )
+    resolved_row_id = row_id if row_id is not None else sensor_data.get("id")
     metrics: Dict[str, Any] = {
         "row_id": resolved_row_id,
         "timestamp": sensor_data.get("timestamp"),
@@ -1216,7 +1876,6 @@ def calculate_climate_metrics(
 
 
 def invalidate_climate_cache() -> None:
-    """Clear the cached cycle climate calculations."""
     global _cycle_climate_cache
     _cycle_climate_cache = None
 
@@ -1228,10 +1887,6 @@ def get_cycle_climate_metrics(
     conn: Optional[sqlite3.Connection] = None,
     heating_row: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
-    """
-    Return cached climate calculations for the current polling cycle, or compute
-    them on demand from the latest table_sensor_data row, heating_table, and settings_table.
-    """
     with _connection(conn) as c:
         if sensor_data is None:
             latest = crud.get_sync("table_sensor_data", conn=c)
@@ -1242,7 +1897,6 @@ def get_cycle_climate_metrics(
         if sys_settings is None:
             s_rows = crud.get_sync("settings_table", pk=1, conn=c)
             if s_rows:
-                # Simple attribute container when called outside async settings loader.
                 class _Cfg:
                     pass
 
@@ -1292,7 +1946,6 @@ async def get_cycle_climate_metrics_async(
     sensors: Optional[List[Dict[str, Any]]] = None,
     heating_row: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
-    """Async wrapper over get_cycle_climate_metrics for FastAPI routes and services."""
     return await asyncio.to_thread(
         get_cycle_climate_metrics,
         sensor_data,
@@ -1304,7 +1957,6 @@ async def get_cycle_climate_metrics_async(
 
 
 def safe_diff(val1: Any, val2: Any) -> float:
-    """Safely compute val1 - val2 rounded to 2 decimal places."""
     if val1 is not None and val2 is not None:
         try:
             return round(float(val1) - float(val2), 2)
@@ -1314,7 +1966,6 @@ def safe_diff(val1: Any, val2: Any) -> float:
 
 
 def get_time_difference_str(start_str: str, now_str: str) -> str:
-    """Format elapsed time between two HH:MM strings."""
     try:
         t1 = datetime.strptime(start_str, "%H:%M")
         t2 = datetime.strptime(now_str, "%H:%M")
@@ -1330,4 +1981,3 @@ def get_time_difference_str(start_str: str, now_str: str) -> str:
         )
     except Exception:
         return "—"
-    

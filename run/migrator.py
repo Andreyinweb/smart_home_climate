@@ -5,19 +5,6 @@ Database migration module (run from the project root, uses paths and language se
 Collects SQLite backups from BACKUP and optional BACKUP_LIST, copies missing configuration tables from the
 newest backup, ensures dynamic sensor columns exist in table_sensor_data, and chronologically merges sensor
 history and dependent tables without performing any calculations.
-
-Messages are printed in the language from APP_LANGUAGE (ru, uk, de, en) detected by run_program.py.
-Nothing is printed on import.
-
-Модуль міграції бази даних (запускається з кореня проєкту, використовує шляхи та налаштування мови з
-run/run_program.py).
-
-Збирає резервні копії SQLite з BACKUP та необовʼязкового BACKUP_LIST, копіює відсутні таблиці налаштувань
-з найсвіжішої копії, додає відсутні стовпці датчиків у table_sensor_data та хронологічно обʼєднує історію
-показань і залежні таблиці без виконання будь-яких розрахунків.
-
-Повідомлення виводяться мовою зі змінної APP_LANGUAGE (ru, uk, de, en), визначеною в run_program.py.
-При імпорті нічого не виводиться.
 """
 
 import ast
@@ -38,8 +25,6 @@ import run_program
 CURRENT_LANGUAGE = run_program.CURRENT_LANGUAGE
 DEFAULT_LANGUAGE = run_program.DEFAULT_LANGUAGE
 
-# Message texts. The placeholders in braces are filled by t(). A missing key falls back to English.
-# Тексти повідомлень. Плейсхолдери у фігурних дужках підставляє t(). Відсутній ключ береться з англійської.
 MESSAGES = {
     "en": {
         "banner_start": "STARTING DATA MIGRATION AND MERGE PROCESS",
@@ -221,23 +206,15 @@ MESSAGES = {
 
 
 def t(key: str, **params) -> str:
-    """
-    Message text in the current language with the parameters filled in (fallback: English, then the key).
-
-    Текст повідомлення поточною мовою з підставленими параметрами (запасний варіант: англійська, потім ключ).
-    """
     template = MESSAGES.get(CURRENT_LANGUAGE, {}).get(key) or MESSAGES[DEFAULT_LANGUAGE].get(key, key)
     return template.format(**params)
 
 
 ################################## Table groups / Групи таблиць ##################################
 
-# Configuration and directory tables copied from the newest non-empty backup only when target is empty.
-# Order matters: name_sensor must be copied before sensor_links.
-# Конфігураційні та довідникові таблиці, що копіюються з найсвіжішої непорожньої копії лише за умови,
-# якщо цільова таблиця порожня. Порядок важливий: name_sensor має копіюватися перед sensor_links.
 COPYING_TABLES: Tuple[str, ...] = (
     "settings_table",
+    "heating_branches",
     "name_sensor",
     "sensor_links",
     "relay_table",
@@ -248,17 +225,14 @@ COPYING_TABLES: Tuple[str, ...] = (
     "programmer_humidity_const",
 )
 
-# Tables handled outside generic dependent-table chronological migration.
-# Таблиці, що не беруть участі у загальній хронологічній міграції залежних таблиць.
 NOT_MIGRATE_TABLES: Set[str] = {
     "table_sensor_data",
     "period_link_stats",
+    "manual_sensor_readings",
     "sqlite_sequence",
     *COPYING_TABLES,
 }
 
-# Pattern and SQL types for dynamic sensor columns in table_sensor_data.
-# Шаблон та SQL-типи для динамічних стовпців датчиків у table_sensor_data.
 SENSOR_COLUMN_PATTERN = re.compile(r"^(temp|humi|a_humi|dp|voltage|sensor_or_calc)_(\d+)$")
 SENSOR_COLUMN_TYPES: Dict[str, str] = {
     "temp": "REAL",
@@ -272,45 +246,11 @@ SENSOR_COLUMN_TYPES: Dict[str, str] = {
 _TS_IN_NAME = re.compile(r"_(\d{8})_(\d{6})$")
 
 
-# # ==================== BEGIN LEGACY 3.x -> 4.0 MIGRATION CHECK ====================
-# # Временная проверка имени файла резервной копии для старых БД (< 4.x или без числа в начале).
-# # Чтобы в дальнейшем полностью убрать поддержку 3.x:
-# #   1) удалите этот блок (от BEGIN до END),
-# #   2) удалите блок LEGACY 3.x -> 4.0 MIGRATION SWITCH внутри main(),
-# #   3) удалите файл run/migrator_3_to_4.py.
-# _LEGACY_LEADING_INT = re.compile(r"^(\d+)")
-
-
-# def is_legacy_v3_filename(filename: str) -> bool:
-#     """True, если имя файла начинается не с числа или первое число меньше 4."""
-#     match = _LEGACY_LEADING_INT.match(filename)
-#     if not match:
-#         return True
-#     return int(match.group(1)) < 4
-
-
-# def _load_legacy_v3_migrator():
-#     """Импортирует автономный мигратор 3.x -> 4.0 (run/migrator_3_to_4.py)."""
-#     try:
-#         import migrator_3_to_4
-#         return migrator_3_to_4
-#     except ImportError:
-#         from run import migrator_3_to_4
-#         return migrator_3_to_4
-# # ===================== END LEGACY 3.x -> 4.0 MIGRATION CHECK =====================
-
-
 ################################## Functions / Функції ##################################
 
 
 def get_db_connection(path_db: str | Path, read_only: bool = False) -> sqlite3.Connection:
-    """
-    Create and return a SQLite connection with foreign keys enabled.
-    read_only=True opens an existing database strictly for reading.
-
-    Створює та повертає підключення до бази даних SQLite з увімкненою підтримкою Foreign Keys.
-    read_only=True відкриває наявну базу даних лише для читання.
-    """
+    """Create and return a SQLite connection with foreign keys enabled."""
     if read_only:
         conn = sqlite3.connect(f"{Path(path_db).resolve().as_uri()}?mode=ro", uri=True)
     else:
@@ -322,11 +262,6 @@ def get_db_connection(path_db: str | Path, read_only: bool = False) -> sqlite3.C
 
 @contextmanager
 def open_db(path_db: str | Path, read_only: bool = False):
-    """
-    Context manager: commit on success, rollback on error, and always close the connection.
-
-    Контекстний менеджер: коміт при успіху, відкат при помилці та обовʼязкове закриття зʼєднання.
-    """
     conn = get_db_connection(path_db, read_only=read_only)
     try:
         with conn:
@@ -336,11 +271,6 @@ def open_db(path_db: str | Path, read_only: bool = False):
 
 
 def parse_backup_list(raw: Optional[str]) -> List[Path]:
-    """
-    Parse the optional BACKUP_LIST environment variable (Python list, JSON array, or comma-separated).
-
-    Розбирає необовʼязкову змінну BACKUP_LIST (список Python, масив JSON або рядок через кому).
-    """
     if not raw or not raw.strip():
         return []
     raw = raw.strip()
@@ -367,11 +297,6 @@ def parse_backup_list(raw: Optional[str]) -> List[Path]:
 
 
 def backup_sort_key(path: Path):
-    """
-    Freshness sort key: timestamp from backup filename (_YYYYMMDD_HHMMSS), otherwise file mtime.
-
-    Ключ свіжості файлу: час із імені копії (_YYYYMMDD_HHMMSS), інакше час модифікації файлу.
-    """
     match = _TS_IN_NAME.search(path.stem)
     if match:
         try:
@@ -388,13 +313,6 @@ def backup_sort_key(path: Path):
 
 
 def collect_backup_files(sources: List[Path], target_db: str | Path) -> List[Path]:
-    """
-    Collect database files from folders and/or file paths, excluding target_db and duplicates,
-    sorted from oldest to newest.
-
-    Збирає файли БД із папок та/або окремих файлів, виключаючи цільову БД і дублікати,
-    відсортовані від старіших до новіших.
-    """
     try:
         target = Path(target_db).resolve()
     except OSError:
@@ -422,11 +340,6 @@ def collect_backup_files(sources: List[Path], target_db: str | Path) -> List[Pat
 
 
 def get_table_columns(conn: sqlite3.Connection, table_name: str) -> List[str]:
-    """
-    Return the list of column names for the given table.
-
-    Повертає список імен усіх стовпців указаної таблиці.
-    """
     try:
         cursor = conn.cursor()
         cursor.execute(f"PRAGMA table_info('{table_name}');")
@@ -441,13 +354,6 @@ def ensure_sensor_columns(
     backup_conn: sqlite3.Connection,
     table_name: str = "table_sensor_data",
 ) -> List[str]:
-    """
-    Create missing dynamic sensor columns (<metric>_<id>) in target table_sensor_data before copying rows.
-    Returns the updated list of target columns.
-
-    Додає відсутні динамічні стовпці датчиків (<metric>_<id>) у цільову table_sensor_data перед перенесенням
-    рядків. Повертає оновлений список стовпців цільової таблиці.
-    """
     target_columns = get_table_columns(target_conn, table_name)
     backup_columns = get_table_columns(backup_conn, table_name)
     existing = set(target_columns)
@@ -474,11 +380,6 @@ def ensure_sensor_columns(
 def get_existing_dates(
     conn: sqlite3.Connection, table_name: str, date_col: str = "timestamp"
 ) -> Set[Any]:
-    """
-    Extract all existing timestamp values from the target table for O(1) duplicate checks.
-
-    Витягує всі наявні значення дати/часу з цільової таблиці для перевірки дублікатів за O(1).
-    """
     try:
         cursor = conn.cursor()
         cursor.execute(f"SELECT {date_col} FROM {table_name} WHERE {date_col} IS NOT NULL")
@@ -489,11 +390,6 @@ def get_existing_dates(
 
 
 def get_existing_ids(conn: sqlite3.Connection, table_name: str) -> Set[int]:
-    """
-    Extract all existing row IDs from a dependent table that does not store a timestamp column.
-
-    Витягує всі наявні ідентифікатори рядків із залежної таблиці, яка не зберігає стовпець timestamp.
-    """
     try:
         cursor = conn.cursor()
         cursor.execute(f"SELECT id FROM {table_name} WHERE id IS NOT NULL")
@@ -504,11 +400,6 @@ def get_existing_ids(conn: sqlite3.Connection, table_name: str) -> Set[int]:
 
 
 def get_timestamp_to_id_map(conn: sqlite3.Connection) -> Dict[str, int]:
-    """
-    Build a timestamp -> id mapping from the primary table table_sensor_data.
-
-    Будує словник відповідностей timestamp -> id на основі головної таблиці table_sensor_data.
-    """
     try:
         cursor = conn.cursor()
         cursor.execute(
@@ -525,12 +416,6 @@ def copy_latest_config_tables(
     backup_files: List[Path],
     copy_tables: Tuple[str, ...],
 ) -> None:
-    """
-    Copy configuration and directory tables from the newest non-empty backup if empty in the target DB.
-
-    Копіює конфігураційні та довідникові таблиці з найсвіжішої непорожньої копії, якщо в цільовій БД
-    вони порожні.
-    """
     print(t("config_section"))
 
     sorted_backups = sorted(backup_files, key=backup_sort_key, reverse=True)
@@ -616,12 +501,6 @@ def migrate_primary_table(
     backup_files: List[Path],
     table_name: str = "table_sensor_data",
 ) -> None:
-    """
-    Migrate the primary sensor history table (table_sensor_data) from backups without any calculations.
-
-    Мігрує головну таблицю показань датчиків (table_sensor_data) із резервних копій без жодних
-    розрахунків.
-    """
     print(t("primary_section", table=table_name))
     target_columns = get_table_columns(target_conn, table_name)
     if not target_columns:
@@ -718,17 +597,6 @@ def migrate_dependent_table(
     table_name: str,
     ts_to_id: Dict[str, int],
 ) -> None:
-    """
-    Migrate dependent history tables linked to table_sensor_data by id.
-    Supports both tables with a timestamp column (gas_table, weather_site_table) and tables without
-    timestamp (ventilation_table, history_of_heating), resolving timestamps via JOIN with backup's
-    table_sensor_data.
-
-    Мігрує залежні таблиці історії, повʼязані з table_sensor_data за id.
-    Підтримує як таблиці зі стовпцем timestamp (gas_table, weather_site_table), так і таблиці без
-    timestamp (ventilation_table, history_of_heating), отримуючи час через JOIN із table_sensor_data
-    у резервній копії.
-    """
     print(t("dependent_section", table=table_name))
     target_columns = get_table_columns(target_conn, table_name)
     if not target_columns:
@@ -866,16 +734,16 @@ def migrate_period_link_stats(
 ) -> None:
     """
     Migrate period_link_stats by resolving period_id timestamps via backup's table_sensor_data and
-    matching link_id against target sensor_links. Deduplicates by (period_kind, period_id, link_id).
-
-    Мігрує period_link_stats, отримуючи час для period_id через table_sensor_data у резервній копії та
-    зіставляючи link_id із цільовою sensor_links. Дублікати відсіюються за (period_kind, period_id, link_id).
+    matching link_id against target sensor_links. Deduplicates by (period_kind, period_id, link_id, branch_state).
+    Tolerates backup databases without a branch_state column (defaults to 'both_on').
     """
     print(t("stats_section", table=table_name))
     target_columns = get_table_columns(target_conn, table_name)
     if not target_columns:
         print(t("stats_table_missing", table=table_name))
         return
+
+    has_target_branch_state = "branch_state" in target_columns
 
     cursor = target_conn.cursor()
     target_links_by_key: Dict[Tuple[int, int, str], int] = {}
@@ -894,12 +762,18 @@ def migrate_period_link_stats(
         print(t("stats_no_links", table=table_name))
         return
 
-    existing_keys: Set[Tuple[str, int, int]] = set()
+    existing_keys: Set[Tuple[str, int, int, str]] = set()
     try:
-        cursor.execute(
-            f"SELECT period_kind, period_id, link_id FROM {table_name}"
-        )
-        existing_keys = {(row[0], row[1], row[2]) for row in cursor.fetchall()}
+        if has_target_branch_state:
+            cursor.execute(
+                f"SELECT period_kind, period_id, link_id, COALESCE(branch_state, 'both_on') FROM {table_name}"
+            )
+            existing_keys = {(row[0], row[1], row[2], row[3]) for row in cursor.fetchall()}
+        else:
+            cursor.execute(
+                f"SELECT period_kind, period_id, link_id FROM {table_name}"
+            )
+            existing_keys = {(row[0], row[1], row[2], "both_on") for row in cursor.fetchall()}
     except sqlite3.Error as e:
         print(t("existing_ids_error", table=table_name, error=e))
         return
@@ -926,7 +800,6 @@ def migrate_period_link_stats(
                 ):
                     continue
 
-                # Build backup link_id -> target link_id map when sensor_links exists in backup.
                 backup_link_map: Optional[Dict[int, int]] = None
                 backup_link_cols = get_table_columns(backup_conn, "sensor_links")
                 if {
@@ -950,9 +823,14 @@ def migrate_period_link_stats(
                     for col in target_columns
                     if col in backup_columns and col.lower() != "id"
                 ]
+                has_backup_branch_state = "branch_state" in backup_columns
+                insert_cols = list(common_non_id)
+                if has_target_branch_state and not has_backup_branch_state:
+                    insert_cols.append("branch_state")
+
                 select_prefixed = ", ".join(f"pls.{col}" for col in common_non_id)
-                insert_cols_str = ", ".join(common_non_id)
-                placeholders = ", ".join(["?"] * len(common_non_id))
+                insert_cols_str = ", ".join(insert_cols)
+                placeholders = ", ".join(["?"] * len(insert_cols))
 
                 query = (
                     f"SELECT tsd.timestamp AS __ts__, {select_prefixed} "
@@ -983,14 +861,21 @@ def migrate_period_link_stats(
                         total_skipped += 1
                         continue
 
-                    unique_key = (row_dict["period_kind"], new_period_id, new_link_id)
+                    b_state = (
+                        str(row_dict.get("branch_state") or "both_on")
+                        if has_target_branch_state
+                        else "both_on"
+                    )
+                    unique_key = (row_dict["period_kind"], new_period_id, new_link_id, b_state)
                     if unique_key in existing_keys:
                         total_skipped += 1
                         continue
 
                     row_dict["period_id"] = new_period_id
                     row_dict["link_id"] = new_link_id
-                    rows_to_insert.append(tuple(row_dict[col] for col in common_non_id))
+                    if has_target_branch_state:
+                        row_dict["branch_state"] = b_state
+                    rows_to_insert.append(tuple(row_dict[col] for col in insert_cols))
                     existing_keys.add(unique_key)
 
                 if rows_to_insert:
@@ -1027,19 +912,12 @@ def main(
     not_migrate: Set[str],
     copy_tables: Tuple[str, ...],
 ) -> None:
-    """
-    Run the full migration workflow against run_program.database_file.
-
-    Запускає повний цикл міграції для бази даних run_program.database_file.
-    """
     print("=" * 80)
     print(f" {t('banner_start')}")
     print("=" * 80)
 
     target_db_path = run_program.database_file
 
-    # Main BACKUP folder + optional BACKUP_LIST (directories or SQLite files).
-    # Основна папка BACKUP + необовʼязковий BACKUP_LIST (папки або файли БД).
     sources = [Path(run_program.backup_dir)]
     extra_sources = parse_backup_list(os.environ.get("BACKUP_LIST"))
     if extra_sources:
@@ -1053,25 +931,6 @@ def main(
         return
 
     print(t("backups_found", count=len(backup_files)))
-
-    # # ==================== BEGIN LEGACY 3.x -> 4.0 MIGRATION SWITCH ====================
-    # # Переключение на run/migrator_3_to_4.py для файлов, начинающихся с числа < 4 или не с числа.
-    # # Для последующего удаления поддержки 3.x удалите этот блок, проверку выше и run/migrator_3_to_4.py.
-    # legacy_files = [p for p in backup_files if is_legacy_v3_filename(p.name)]
-    # if legacy_files:
-    #     modern_files = [p for p in backup_files if not is_legacy_v3_filename(p.name)]
-    #     legacy_migrator = _load_legacy_v3_migrator()
-    #     if modern_files:
-    #         with open_db(target_db_path) as target_conn:
-    #             copy_latest_config_tables(target_conn, modern_files, copy_tables)
-    #     legacy_migrator.migrate_v3_files(
-    #         target_db_path=target_db_path,
-    #         backup_files=legacy_files,
-    #     )
-    #     backup_files = modern_files
-    #     if not backup_files:
-    #         return
-    # # ===================== END LEGACY 3.x -> 4.0 MIGRATION SWITCH =====================
 
     try:
         with open_db(target_db_path) as target_conn:
@@ -1092,21 +951,14 @@ def main(
                 )
             )
 
-            # 1. Copy configuration and directory tables (name_sensor before sensor_links).
             copy_latest_config_tables(target_conn, backup_files, copy_tables)
-
-            # 2. Migrate primary sensor history table (table_sensor_data).
             migrate_primary_table(target_conn, backup_files, "table_sensor_data")
-
-            # 3. Build unified timestamp -> id map from target table_sensor_data.
             ts_to_id = get_timestamp_to_id_map(target_conn)
             print(t("ts_map_ready", count=len(ts_to_id)))
 
-            # 4. Migrate dependent history tables (gas_table, ventilation_table, history_of_heating, weather_site_table).
             for table_name in dependent_tables:
                 migrate_dependent_table(target_conn, backup_files, table_name, ts_to_id)
 
-            # 5. Migrate period_link_stats linked to table_sensor_data(id) and sensor_links(id).
             migrate_period_link_stats(target_conn, backup_files, ts_to_id, "period_link_stats")
 
     except sqlite3.Error as e:
