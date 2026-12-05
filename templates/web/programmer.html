@@ -130,7 +130,12 @@
                             </select>
                             {% endif %}
                         </td>
-                        <td><input type="time" name="week_times" value="{{ row.week_time }}" class="inp" oninput="recomputeDurations()"></td>
+                        <td>
+                            <div class="wk-time">
+                                <button type="submit" formaction="/api/programmer/week/shift/{{ row.id }}" class="btn-shift" title="{{ t('prog.shift_title') }}" aria-label="{{ t('prog.shift_title') }}"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h11M11 7l5 5-5 5M20 5v14"/></svg></button>
+                                <input type="time" name="week_times" value="{{ row.week_time }}" class="inp" oninput="recomputeDurations()">
+                            </div>
+                        </td>
                         <td><span class="wk-dur">{{ row.duration_str }}</span></td>
                         <td>
                             <input type="number" name="week_temps" class="inp"

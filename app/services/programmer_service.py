@@ -27,6 +27,14 @@ _EMPTY_TIMES = ("", "0", "00:00", "None")
 _FMT = "%Y-%m-%d %H:%M:%S"
 
 
+class ShiftError(Exception):
+    """Raised when a schedule shift cannot be applied; carries a translation key."""
+
+    def __init__(self, i18n_key: str) -> None:
+        super().__init__(i18n_key)
+        self.i18n_key = i18n_key
+
+
 def _now_str() -> str:
     return datetime.now().strftime(_FMT)
 
@@ -1373,6 +1381,91 @@ class Programmer:
 
         return True
 
+    def _shift_week_group_s(
+        self,
+        conn,
+        row_id: int,
+        mode: str,
+        hysteresis: float,
+        now: datetime,
+    ) -> bool:
+        """
+        Shift the day group of the given row so that this row starts "now" on a whole-hour basis.
+
+        The new time of the row is the latest time <= now that keeps the row's own minutes
+        (14:00 at 12:25 -> 12:00; 14:25 at 12:15 -> 11:25). All rows of the same
+        (sensor, week_mode, week_day) group get the same delta, so their mutual intervals stay.
+        - 'week' mode wraps around midnight.
+        - Group modes refuse the shift if any row of the group leaves 00:00-23:59.
+        - The group must be active today, otherwise the shift is refused.
+        Runs in the caller's transaction: update rows, relink, sync heating_table, evaluate.
+        Returns False if nothing had to change.
+        """
+        rows = db.get_sync("programmer_week", pk=row_id, pk_col="id", conn=conn)
+        rec = rows[0] if rows else None
+        temp_id, _ = self._get_active_sensor_ids_s(conn)
+        week_mode = self._active_week_mode(self._get_heat_row_s(conn))
+
+        if (
+            not rec
+            or rec.get("name_id") != temp_id
+            or str(rec.get("week_mode") or "week") != week_mode
+        ):
+            raise ShiftError("prog.err_shift_row")
+
+        group_day = str(rec.get("week_day") or "")
+        if now.weekday() not in self._week_day_indices(group_day):
+            raise ShiftError("prog.err_shift_day")
+
+        old_min = self._parse_hhmm_minutes(rec.get("week_time"))
+        if old_min is None:
+            raise ShiftError("prog.err_shift_row")
+
+        now_min = now.hour * 60 + now.minute
+        target = (now_min // 60) * 60 + old_min % 60
+        if target > now_min:
+            target -= 60
+        delta = target - old_min
+        if delta == 0:
+            return False
+
+        group = db.get_sync(
+            "programmer_week",
+            where={"week_mode": week_mode, "name_id": temp_id, "week_day": group_day},
+            conn=conn,
+        )
+        now_str = now.strftime(_FMT)
+        updates: List[Dict[str, Any]] = []
+        for r in group:
+            minutes = self._parse_hhmm_minutes(r.get("week_time"))
+            if minutes is None:
+                continue
+            new_min = minutes + delta
+            if week_mode == "week":
+                new_min %= 1440
+            elif not 0 <= new_min <= 1439:
+                raise ShiftError("prog.err_shift_range")
+            updates.append(
+                {
+                    "id": r["id"],
+                    "week_time": f"{new_min // 60:02d}:{new_min % 60:02d}",
+                    "updated_at": now_str,
+                }
+            )
+
+        db.update_sync("programmer_week", updates, pk_col="id", conn=conn)
+        logger.info(
+            f"[shift_week_group] row id={row_id}, group '{group_day}', mode '{week_mode}': "
+            f"shifted {len(updates)} rows by {delta:+d} min."
+        )
+
+        ordered = self._relink_week_mode_rows_s(conn, week_mode, temp_id)
+        self._sync_heating_schedule_s(
+            conn, week_mode, now=now, mode_records=ordered, temp_id=temp_id
+        )
+        self._evaluate_s(conn, mode, hysteresis, now)
+        return True
+
     def _save_all_s(
         self,
         conn,
@@ -1548,6 +1641,13 @@ class Programmer:
             flag_temporarily,
             flag_const,
             flag_week,
+        )
+
+    async def shift_week_group(self, row_id: int) -> bool:
+        """Shift the day group of the row so the row starts now (whole hours). Raises ShiftError."""
+        mode, hysteresis = await self._load_ctx()
+        return await self._tx(
+            self._shift_week_group_s, row_id, mode, hysteresis, datetime.now()
         )
 
     # --- Thin async wrappers kept for compatibility with other modules ---

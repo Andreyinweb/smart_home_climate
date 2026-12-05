@@ -222,10 +222,10 @@ table.t.vt td{font-variant-numeric:tabular-nums}
 .disabled-block{opacity:.45}
 
 .empty{padding:.25rem 0}
-table.t.wk th:nth-child(1){width:28%}
-table.t.wk th:nth-child(2){width:22%}
-table.t.wk th:nth-child(3){width:16%;text-align:center}
-table.t.wk th:nth-child(4){width:22%}
+table.t.wk th:nth-child(1){width:25%}
+table.t.wk th:nth-child(2){width:29%}
+table.t.wk th:nth-child(3){width:15%;text-align:center}
+table.t.wk th:nth-child(4){width:19%}
 table.t.wk th:nth-child(5){width:12%}
 table.t.wk td{padding:.1875rem .1875rem .1875rem 0}
 table.t.wk td:last-child{padding-right:0}
@@ -240,6 +240,12 @@ table.t.wk tr.wk-sep span{font-size:.6875rem;color:var(--label);letter-spacing:.
   margin:0 auto;border:0;border-radius:50%;background:var(--bad-bg);color:var(--bad-text);cursor:pointer}
 .btn-del .i{width:.75rem;height:.75rem}
 .btn-del:disabled{opacity:.4;cursor:not-allowed}
+.wk-time{display:flex;align-items:center;gap:.1875rem}
+.wk-time .inp{flex:1 1 auto}
+.btn-shift{flex:0 0 auto;display:flex;align-items:center;justify-content:center;width:1.375rem;height:1.375rem;
+  padding:0;border:0;border-radius:50%;background:var(--idle-bg);color:var(--accent-soft);cursor:pointer}
+.btn-shift .i{width:.75rem;height:.75rem}
+.btn-shift:active{opacity:.85}
 .btn-add{display:flex;align-items:center;justify-content:center;gap:.375rem;width:100%;margin-top:.5rem;
   padding:.5rem;border:0;border-radius:.625rem;background:var(--t-min);color:var(--on-blue);
   font:inherit;font-size:.8125rem;font-weight:500;cursor:pointer}

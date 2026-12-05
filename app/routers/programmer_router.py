@@ -19,7 +19,7 @@ from app.dependencies import (
 )
 from app.services.climate_service import invalidate_climate_cache
 from app.services.header_service import refresh_header
-from app.services.programmer_service import Programmer
+from app.services.programmer_service import Programmer, ShiftError
 
 api_log = logging.getLogger("api_app.routers.programmer")
 
@@ -411,6 +411,25 @@ async def add_programmer_week_row(
     await programmer.add_programmer_week_row(new_record)
     await programmer.evaluate()
     await refresh_header()
+    return RedirectResponse(url="/programmer", status_code=status.HTTP_303_SEE_OTHER)
+
+
+@router.post("/api/programmer/week/shift/{row_id}")
+async def shift_programmer_week(
+    row_id: int,
+    programmer: Programmer = Depends(get_programmer),
+):
+    """Shift the day group of the row so that this row starts now (whole hours)."""
+    if row_id >= 1:
+        try:
+            await programmer.shift_week_group(row_id)
+        except ShiftError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=t(exc.i18n_key),
+            )
+        await refresh_header()
+
     return RedirectResponse(url="/programmer", status_code=status.HTTP_303_SEE_OTHER)
 
 
