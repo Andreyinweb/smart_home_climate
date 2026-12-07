@@ -45,7 +45,7 @@ COPYING_TABLES: Tuple[str, ...] = (
 
 DEPENDENT_TABLES: Tuple[str, ...] = (
     "gas_table",
-    # "manual_sensor_readings",
+    "manual_sensor_readings",
     "heating_branch_history",
     "ventilation_table",
     "history_of_heating",
