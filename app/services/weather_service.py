@@ -1,6 +1,7 @@
 # app/services/weather_service.py
 
 import asyncio
+import calendar
 from datetime import datetime, timedelta
 import json
 import logging
@@ -1219,11 +1220,11 @@ def _load_weather_history_sync(
         street_humi_now = _safe_float(latest_tsd.get("humi_1"), 1)
         street_ah_now = _safe_float(latest_tsd.get("a_humi_1"), 2)
 
-        # Latest gas heating coefficient for 7-day daily gas estimation
+        # Latest gas heating coefficient converted from monthly m3/(month*C) to daily m3/(day*C)
         gas_coeff = None
         try:
             gas_rows = db.query_sync(
-                "SELECT coefficient_gas, interval_coefficient_gas, price_gas FROM gas_table "
+                "SELECT timestamp, coefficient_gas, interval_coefficient_gas, price_gas FROM gas_table "
                 "WHERE coefficient_gas IS NOT NULL OR interval_coefficient_gas IS NOT NULL "
                 "ORDER BY timestamp DESC, id DESC LIMIT 5;",
                 (),
@@ -1233,7 +1234,13 @@ def _load_weather_history_sync(
             for gr in gas_rows:
                 val = gr.get("interval_coefficient_gas") or gr.get("coefficient_gas")
                 if val is not None and float(val) > 0:
-                    gas_coeff = float(val)
+                    ts_val = str(gr.get("timestamp") or "")
+                    days_in_month = 30
+                    if len(ts_val) >= 7 and ts_val[:4].isdigit() and ts_val[5:7].isdigit():
+                        yr, mo = int(ts_val[:4]), int(ts_val[5:7])
+                        if 1 <= mo <= 12:
+                            days_in_month = calendar.monthrange(yr, mo)[1]
+                    gas_coeff = float(val) / float(days_in_month)
                     if gr.get("price_gas"):
                         price_gas = float(gr["price_gas"])
                     break
@@ -1398,7 +1405,7 @@ def _enrich_forecast_with_house(
             avg_t = (float(tmin) + float(tmax)) / 2.0
             if gas_coeff is not None and gas_coeff > 0:
                 delta_t = max(0.0, target_temp - avg_t)
-                est_m3 = round(delta_t * float(gas_coeff) * 24.0 + hot_water_h * 24.0, 1)
+                est_m3 = round(delta_t * float(gas_coeff) + hot_water_h * 24.0, 1)
                 d["est_gas_m3"] = est_m3
                 d["est_gas_cost"] = round(est_m3 * price_gas, 0) if price_gas > 0 else None
             else:
