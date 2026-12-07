@@ -337,6 +337,21 @@ class HeatingController:
         return int(chosen["id"]) if chosen else None
 
     @staticmethod
+    async def _is_ventilation_active() -> bool:
+        """Return True when the latest ventilation_table entry marks ventilation active."""
+        try:
+            rows = await db.get(
+                "ventilation_table",
+                order_col="id",
+                order_asc=False,
+                limit=1,
+                log_to_api=False,
+            )
+            return bool(rows and rows[0].get("status_ventilation"))
+        except Exception:
+            return False
+
+    @staticmethod
     async def _cleanup_zero_or_stale_history(
         keep_active_id: Optional[int] = None,
     ) -> None:
@@ -543,6 +558,9 @@ class HeatingController:
                     f"[stop] Deleted zero-length heating cycle (stop_heat_plus=0): id={heat_start_id}"
                 )
             else:
+                current_branches_json = await asyncio.to_thread(
+                    get_active_branches_json_sync
+                )
                 await db.upsert(
                     "history_of_heating",
                     [
@@ -554,7 +572,7 @@ class HeatingController:
                                 latest_heat.get("automation_start", False)
                             ),
                             "automation_stop": is_automation,
-                            "active_branches": latest_heat.get("active_branches"),
+                            "active_branches": current_branches_json,
                         }
                     ],
                     pk_col="id",
@@ -617,6 +635,11 @@ class HeatingController:
 
         if not is_active:
             if need_heat_by_temp or need_heat_by_humi:
+                if await self._is_ventilation_active():
+                    logger.warning(
+                        "[check_temperature] Auto-starting heating while ventilation is active (e.g. 2h override expired).",
+                        extra={"i18n_key": "log.heat_during_ventilation"},
+                    )
                 if need_heat_by_temp:
                     logger.info(
                         f"[check_temperature] Temperature {temperature}°C <= {minimum_temperature}°C. Auto-starting heating."
@@ -689,6 +712,11 @@ class HeatingController:
 
         if not is_heating_active:
             if minimum_temperature is not None and current_temp <= minimum_temperature:
+                if await self._is_ventilation_active():
+                    logger.warning(
+                        "[min_max_temperature] Emergency heating start while ventilation is active!",
+                        extra={"i18n_key": "log.heat_during_ventilation"},
+                    )
                 logger.warning(
                     f"[min_max_temperature] Critical low temperature ({current_temp}°C <= {minimum_temperature}°C). Emergency heating start.",
                     extra={

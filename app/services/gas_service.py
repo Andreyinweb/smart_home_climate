@@ -281,37 +281,143 @@ class GasEngineService:
         has_history_table: bool,
     ) -> Dict[int, float]:
         """
-        Compute active share f_i in [0, 1] for each branch over cycles (prev_id, cur_id].
-        Falls back to current is_active state if no heating_branch_history rows exist in range.
+        Compute time-weighted active share f_i in [0, 1] for each branch over (prev_id, cur_id]
+        from sparse switch-event rows in heating_branch_history.
+        Falls back to current is_active state if no branch switch history exists.
         """
+        fallback = {
+            int(b["id"]): (1.0 if b.get("is_active") else 0.0) for b in branches
+        }
         if not has_history_table:
-            return {
-                int(b["id"]): (1.0 if b.get("is_active") else 0.0) for b in branches
-            }
+            return fallback
 
         try:
-            hist_rows = db.query_sync(
-                queries.BRANCH_HISTORY_INTERVAL,
+            bounds_rows = db.query_sync(
+                "SELECT id, timestamp FROM table_sensor_data WHERE id IN (?, ?);",
+                (int(prev_id), int(cur_id)),
+                conn=conn,
+                log_to_api=False,
+            )
+            ts_by_id = {int(r["id"]): str(r["timestamp"]) for r in bounds_rows if r.get("timestamp")}
+            prev_dt = GasEngineService._parse_dt(ts_by_id.get(int(prev_id), ""))
+            cur_dt = GasEngineService._parse_dt(ts_by_id.get(int(cur_id), ""))
+            if prev_dt is None or cur_dt is None or cur_dt <= prev_dt:
+                return fallback
+
+            initial_rows = db.query_sync(
+                "SELECT active_branches FROM heating_branch_history WHERE id <= ? ORDER BY id DESC LIMIT 1;",
+                (int(prev_id),),
+                conn=conn,
+                log_to_api=False,
+            )
+            event_rows = db.query_sync(
+                "SELECT h.id, h.active_branches, s.timestamp "
+                "FROM heating_branch_history AS h "
+                "INNER JOIN table_sensor_data AS s ON s.id = h.id "
+                "WHERE h.id > ? AND h.id <= ? ORDER BY h.id ASC;",
                 (int(prev_id), int(cur_id)),
                 conn=conn,
                 log_to_api=False,
             )
         except sqlite3.OperationalError:
-            hist_rows = []
+            return fallback
 
-        if not hist_rows:
-            return {
-                int(b["id"]): (1.0 if b.get("is_active") else 0.0) for b in branches
-            }
+        if not initial_rows and not event_rows:
+            return fallback
 
-        total = float(len(hist_rows))
-        counts: Dict[int, int] = {int(b["id"]): 0 for b in branches}
-        for hr in hist_rows:
-            active_set: Set[int] = parse_active_branches_json(hr.get("active_branches"))
-            for bid in active_set:
-                if bid in counts:
-                    counts[bid] += 1
-        return {bid: cnt / total for bid, cnt in counts.items()}
+        branch_ids = [int(b["id"]) for b in branches]
+        cur_active: Set[int] = (
+            parse_active_branches_json(initial_rows[0].get("active_branches"))
+            if initial_rows
+            else {int(b["id"]) for b in branches if b.get("is_active")}
+        )
+
+        durations: Dict[int, float] = {bid: 0.0 for bid in branch_ids}
+        seg_start = prev_dt
+        for ev in event_rows:
+            ev_dt = GasEngineService._parse_dt(str(ev.get("timestamp") or ""))
+            if ev_dt is None:
+                continue
+            ev_dt = max(seg_start, min(ev_dt, cur_dt))
+            delta_s = (ev_dt - seg_start).total_seconds()
+            if delta_s > 0:
+                for bid in cur_active:
+                    if bid in durations:
+                        durations[bid] += delta_s
+            cur_active = parse_active_branches_json(ev.get("active_branches"))
+            seg_start = ev_dt
+
+        tail_s = (cur_dt - seg_start).total_seconds()
+        if tail_s > 0:
+            for bid in cur_active:
+                if bid in durations:
+                    durations[bid] += tail_s
+
+        total_s = (cur_dt - prev_dt).total_seconds()
+        if total_s <= 0:
+            return fallback
+        return {bid: durations[bid] / total_s for bid in branch_ids}
+
+    @classmethod
+    def compute_boiler_hours_sync(
+        cls,
+        conn: sqlite3.Connection,
+        start_ts: Optional[str],
+        end_ts: Optional[str],
+    ) -> float:
+        """
+        Calculate actual active boiler runtime (in hours) inside [start_ts, end_ts]
+        from history_of_heating joined with table_sensor_data timestamps.
+        Handles cycles crossing boundaries and currently open heating cycles.
+        """
+        start_dt = cls._parse_dt(start_ts or "")
+        end_dt = cls._parse_dt(end_ts or "")
+        if start_dt is None or end_dt is None or end_dt <= start_dt:
+            return 0.0
+
+        try:
+            rows = db.query_sync(
+                "SELECT h.id, h.status_heating, h.stop_heat_plus, "
+                "s1.timestamp AS start_ts, s2.timestamp AS stop_ts "
+                "FROM history_of_heating AS h "
+                "INNER JOIN table_sensor_data AS s1 ON s1.id = h.id "
+                "LEFT JOIN table_sensor_data AS s2 "
+                "  ON COALESCE(h.stop_heat_plus, 0) > 0 AND s2.id = (h.id + h.stop_heat_plus) "
+                "WHERE h.id > 0 AND s1.timestamp <= ? "
+                "ORDER BY h.id ASC;",
+                (end_ts,),
+                conn=conn,
+                log_to_api=False,
+            )
+        except sqlite3.OperationalError:
+            return 0.0
+
+        total_seconds = 0.0
+        last_covered_end = start_dt
+        for r in rows:
+            c_start = cls._parse_dt(str(r.get("start_ts") or ""))
+            if c_start is None:
+                continue
+
+            stop_plus = int(r.get("stop_heat_plus") or 0)
+            is_open = bool(r.get("status_heating")) and stop_plus <= 0
+            if is_open:
+                c_end = end_dt
+            elif stop_plus > 0 and r.get("stop_ts"):
+                c_end = cls._parse_dt(str(r.get("stop_ts") or ""))
+            else:
+                continue
+
+            if c_end is None or c_end <= c_start:
+                continue
+
+            ov_start = max(c_start, last_covered_end)
+            ov_end = min(c_end, end_dt)
+            if ov_end > ov_start:
+                total_seconds += (ov_end - ov_start).total_seconds()
+                last_covered_end = ov_end
+
+        return round(total_seconds / 3600.0, 4)
 
     @classmethod
     def fit_branch_loss_coeffs_sync(
@@ -442,21 +548,43 @@ class GasEngineService:
             branches = list_branches_sync(conn=conn)
             if not branches:
                 return 1.0, None
-            hist_counts: Dict[int, int] = {int(b["id"]): 0 for b in branches}
-            hist_total = 0
+            branch_ids = [int(b["id"]) for b in branches]
+            durations: Dict[int, float] = {bid: 0.0 for bid in branch_ids}
+            total_s = 0.0
             try:
-                hist_rows = db.query_sync(
-                    "SELECT active_branches FROM heating_branch_history WHERE active_branches IS NOT NULL;",
+                ev_rows = db.query_sync(
+                    "SELECT h.id, h.active_branches, s.timestamp "
+                    "FROM heating_branch_history AS h "
+                    "INNER JOIN table_sensor_data AS s ON s.id = h.id "
+                    "ORDER BY h.id ASC;",
                     conn=conn,
                 )
-                for hr in hist_rows:
-                    hist_total += 1
-                    active_set = parse_active_branches_json(hr.get("active_branches"))
-                    for bid in active_set:
-                        if bid in hist_counts:
-                            hist_counts[bid] += 1
+                latest_sensor = db.query_sync(
+                    queries.LATEST_SENSOR_TIMESTAMP, conn=conn
+                )
+                end_dt = (
+                    cls._parse_dt(str(latest_sensor[0].get("timestamp") or ""))
+                    if latest_sensor
+                    else None
+                )
+                for idx, ev in enumerate(ev_rows):
+                    cur_dt = cls._parse_dt(str(ev.get("timestamp") or ""))
+                    if cur_dt is None:
+                        continue
+                    nxt_dt = (
+                        cls._parse_dt(str(ev_rows[idx + 1].get("timestamp") or ""))
+                        if idx + 1 < len(ev_rows)
+                        else end_dt
+                    )
+                    if nxt_dt is None or nxt_dt <= cur_dt:
+                        continue
+                    delta_s = (nxt_dt - cur_dt).total_seconds()
+                    total_s += delta_s
+                    for bid in parse_active_branches_json(ev.get("active_branches")):
+                        if bid in durations:
+                            durations[bid] += delta_s
             except sqlite3.OperationalError:
-                hist_total = 0
+                total_s = 0.0
 
             analytics = [
                 {
@@ -466,8 +594,8 @@ class GasEngineService:
                     "heat_weight": float(b.get("heat_weight", 1.0)),
                     "loss_coeff_k": b.get("loss_coeff_k"),
                     "active_share": (
-                        round(hist_counts[int(b["id"])] / hist_total, 4)
-                        if hist_total > 0
+                        round(durations[int(b["id"])] / total_s, 4)
+                        if total_s > 0.0
                         else (1.0 if b.get("is_active") else 0.0)
                     ),
                 }
@@ -507,6 +635,9 @@ class GasEngineService:
         start_of_month_gas_meter: float,
         price_gas: float,
         hot_water_per_hour: float,
+        coolant_temp: Optional[float] = None,
+        boiler_hours_month: Optional[float] = None,
+        boiler_hours_interval: Optional[float] = None,
         avg_street_temp: Optional[float] = None,
         avg_indoor_temp: Optional[float] = None,
         prev_gas_meter: Optional[float] = None,
@@ -515,7 +646,7 @@ class GasEngineService:
         interval_indoor_temp: Optional[float] = None,
         branch_forecast_factor: float = 1.0,
     ) -> Dict[str, Any]:
-        """Calculate all 22 columns of a gas_table record."""
+        """Calculate all columns of a gas_table record including coolant_temp and boiler-runtime rates."""
         days_in_month = cls.get_days_in_month(timestamp_str)
         hours_passed = cls.calculate_hours_passed(timestamp_str)
 
@@ -539,6 +670,20 @@ class GasEngineService:
         gas_per_day = round(gas_per_hour * 24, 3)
         gas_per_month = round(gas_per_hour * 24 * days_in_month, 3)
 
+        boiler_hours_month_val = (
+            round(float(boiler_hours_month), 3)
+            if boiler_hours_month is not None
+            else None
+        )
+        gas_per_boiler_hour: Optional[float] = None
+        if boiler_hours_month is not None and float(boiler_hours_month) > 0.0:
+            gas_heating_month = max(
+                0.0, gas_difference - (hot_water_per_hour * hours_passed)
+            )
+            gas_per_boiler_hour = round(
+                gas_heating_month / float(boiler_hours_month), 3
+            )
+
         if delta_t != 0.0:
             coefficient_gas = round(gas_per_month / delta_t, 3)
         else:
@@ -560,6 +705,8 @@ class GasEngineService:
         # Interval metrics against previous gas_table record (remain None for first record).
         gas_interval_hour: Optional[float] = None
         gas_interval_day: Optional[float] = None
+        boiler_hours_interval_val: Optional[float] = None
+        gas_interval_boiler_hour: Optional[float] = None
         delta_t_interval: Optional[float] = None
         interval_coefficient_gas: Optional[float] = None
 
@@ -576,6 +723,16 @@ class GasEngineService:
                 gas_interval_hour = 0.0
 
             gas_interval_day = round(gas_interval_hour * 24, 3)
+
+            if boiler_hours_interval is not None:
+                boiler_hours_interval_val = round(float(boiler_hours_interval), 3)
+                if float(boiler_hours_interval) > 0.0:
+                    gas_heating_interval = max(
+                        0.0, interval_gas - (hot_water_per_hour * interval_hours)
+                    )
+                    gas_interval_boiler_hour = round(
+                        gas_heating_interval / float(boiler_hours_interval), 3
+                    )
 
             if interval_street_temp is not None and interval_indoor_temp is not None:
                 delta_t_interval = round(
@@ -594,6 +751,9 @@ class GasEngineService:
             "timestamp": timestamp_str,
             "start_of_month_gas_meter": start_of_month_gas_meter,
             "gas_meter": gas_meter,
+            "coolant_temp": (
+                round(float(coolant_temp), 1) if coolant_temp is not None else None
+            ),
             "gas_difference": gas_difference,
             "average_street_temp": street_val,
             "average_indoor_temp": indoor_val,
@@ -601,8 +761,12 @@ class GasEngineService:
             "gas_per_hour": gas_per_hour,
             "gas_per_day": gas_per_day,
             "gas_per_month": gas_per_month,
+            "boiler_hours_month": boiler_hours_month_val,
+            "gas_per_boiler_hour": gas_per_boiler_hour,
             "gas_interval_hour": gas_interval_hour,
             "gas_interval_day": gas_interval_day,
+            "boiler_hours_interval": boiler_hours_interval_val,
+            "gas_interval_boiler_hour": gas_interval_boiler_hour,
             "delta_T_interval": delta_t_interval,
             "interval_coefficient_gas": interval_coefficient_gas,
             "hot_water_per_month": hot_water_per_month,
@@ -640,9 +804,21 @@ class GasEngineService:
         price_gas = float(getattr(sys_settings, "price_gas", 0.0) or 0.0)
         config_start_gas = float(getattr(settings, "start_of_month_gas_meter", 0.0) or 0.0)
         unit_m3 = t("unit.m3")
+        unit_c = "°C"
+        unit_m3h = t("graphs.unit_m3h")
 
         latest_gas_rows = await db.get("gas_table", log_to_api=True)
         latest_gas = latest_gas_rows[0] if latest_gas_rows else None
+        last_coolant_rows = await db.query(
+            "SELECT coolant_temp FROM gas_table WHERE coolant_temp IS NOT NULL ORDER BY id DESC LIMIT 1;",
+            log_to_api=False,
+        )
+        last_coolant_val = (
+            last_coolant_rows[0].get("coolant_temp") if last_coolant_rows else None
+        )
+        coolant_temp_input_val = (
+            f"{float(last_coolant_val):.1f}" if last_coolant_val is not None else ""
+        )
 
         if not latest_gas:
             gas_display = t("gas.not_set")
@@ -652,6 +828,9 @@ class GasEngineService:
             timestamp_val = t("gas.first_day_month")
             gas_diff_display = f"0.000 {unit_m3}"
             cost_display = "0.00"
+            coolant_temp_display = "—"
+            gas_per_boiler_hour_display = "—"
+            gas_interval_boiler_hour_display = "—"
         else:
             gas_val = latest_gas.get("gas_meter")
             start_gas_val = latest_gas.get("start_of_month_gas_meter")
@@ -690,6 +869,23 @@ class GasEngineService:
 
             cost_display = f"{cost_val:.2f}" if cost_val is not None else "0.00"
 
+            c_temp = latest_gas.get("coolant_temp")
+            coolant_temp_display = (
+                f"{float(c_temp):.1f} {unit_c}" if c_temp is not None else "—"
+            )
+            g_bh_month = latest_gas.get("gas_per_boiler_hour")
+            gas_per_boiler_hour_display = (
+                f"{float(g_bh_month):.3f} {unit_m3h}"
+                if g_bh_month is not None
+                else "—"
+            )
+            g_bh_int = latest_gas.get("gas_interval_boiler_hour")
+            gas_interval_boiler_hour_display = (
+                f"{float(g_bh_int):.3f} {unit_m3h}"
+                if g_bh_int is not None
+                else "—"
+            )
+
         branch_info = await asyncio.to_thread(self._load_branch_analytics_sync)
 
         return {
@@ -697,9 +893,13 @@ class GasEngineService:
             "current_gas": gas_display,
             "start_of_month_gas": start_gas_display,
             "gas_input_value": gas_input_val,
+            "coolant_temp_input_value": coolant_temp_input_val,
             "start_gas_input_value": start_gas_input_val,
             "gas_difference": gas_diff_display,
             "cost_of_gas": cost_display,
+            "coolant_temp_display": coolant_temp_display,
+            "gas_per_boiler_hour_display": gas_per_boiler_hour_display,
+            "gas_interval_boiler_hour_display": gas_interval_boiler_hour_display,
             "timestamp": timestamp_val,
             "error": error,
             **branch_info,
@@ -855,6 +1055,15 @@ class GasEngineService:
                             inclusive_start=False,
                         )
 
+                    rec_boiler_month = self.compute_boiler_hours_sync(
+                        conn, rec_month_start, rec_ts
+                    )
+                    rec_boiler_interval = (
+                        self.compute_boiler_hours_sync(conn, prev_ts, rec_ts)
+                        if (prev_ts and prev_meter is not None)
+                        else None
+                    )
+
                     updated_rec = self.calculate_full_record(
                         record_id=rec_id,
                         timestamp_str=rec_ts,
@@ -862,6 +1071,9 @@ class GasEngineService:
                         start_of_month_gas_meter=start_gas,
                         price_gas=price_gas,
                         hot_water_per_hour=hot_water_per_hour,
+                        coolant_temp=rec.get("coolant_temp"),
+                        boiler_hours_month=rec_boiler_month,
+                        boiler_hours_interval=rec_boiler_interval,
                         avg_street_temp=rec_avg_street,
                         avg_indoor_temp=rec_avg_indoor,
                         prev_gas_meter=prev_meter,
@@ -883,6 +1095,9 @@ class GasEngineService:
             avg_indoor_temp = self._query_avg_temp_sync(
                 conn, sensor_columns, indoor_id, month_start, timestamp_str
             )
+            boiler_hours_month = self.compute_boiler_hours_sync(
+                conn, month_start, timestamp_str
+            )
 
             effective_prev = rolling_prev if rolling_prev is not None else prev_record
             prev_ts = (
@@ -898,6 +1113,7 @@ class GasEngineService:
 
             int_street_temp: Optional[float] = None
             int_indoor_temp: Optional[float] = None
+            boiler_hours_interval: Optional[float] = None
             if prev_ts and prev_meter is not None:
                 int_street_temp = self._query_avg_temp_sync(
                     conn,
@@ -915,6 +1131,9 @@ class GasEngineService:
                     timestamp_str,
                     inclusive_start=False,
                 )
+                boiler_hours_interval = self.compute_boiler_hours_sync(
+                    conn, prev_ts, timestamp_str
+                )
 
             record_to_write = self.calculate_full_record(
                 record_id=sensor_id,
@@ -923,6 +1142,9 @@ class GasEngineService:
                 start_of_month_gas_meter=start_gas,
                 price_gas=price_gas,
                 hot_water_per_hour=hot_water_per_hour,
+                coolant_temp=input_dto.coolant_temp,
+                boiler_hours_month=boiler_hours_month,
+                boiler_hours_interval=boiler_hours_interval,
                 avg_street_temp=avg_street_temp,
                 avg_indoor_temp=avg_indoor_temp,
                 prev_gas_meter=prev_meter,
@@ -948,6 +1170,9 @@ class GasEngineService:
                     start_of_month_gas_meter=start_gas,
                     price_gas=price_gas,
                     hot_water_per_hour=hot_water_per_hour,
+                    coolant_temp=input_dto.coolant_temp,
+                    boiler_hours_month=boiler_hours_month,
+                    boiler_hours_interval=boiler_hours_interval,
                     avg_street_temp=avg_street_temp,
                     avg_indoor_temp=avg_indoor_temp,
                     prev_gas_meter=prev_meter,

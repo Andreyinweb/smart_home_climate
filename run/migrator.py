@@ -2,9 +2,14 @@
 """
 Database migration module (run from the project root, uses paths and language settings from run/run_program.py).
 
-Collects SQLite backups from BACKUP and optional BACKUP_LIST, copies missing configuration tables from the
-newest backup, ensures dynamic sensor columns exist in table_sensor_data, and chronologically merges sensor
-history and dependent tables without performing any calculations.
+Design principle (universal schema-agnostic migration):
+- On startup/upgrade, the target database schema is created from scratch by run/run_program.py.
+- This migrator stays schema-agnostic: it inspects target and backup tables via PRAGMA table_info
+  and copies only the intersecting columns (without hardcoding per-table field migrations, without
+  performing any calculations, and without inventing synthetic values for newly added columns, which
+  remain NULL in historical rows).
+- If the application later lacks required values after migration, it must fail explicitly on startup
+  rather than relying on hidden migration workarounds.
 """
 
 import ast

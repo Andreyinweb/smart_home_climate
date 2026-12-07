@@ -27,11 +27,11 @@ from app.routers import (
     programmer_router,
     sensors_router,
     settings_router,
+    ventilation_router,
 )
 from app.routers.sensors_router import ensure_street_sensor_sync, has_configured_sensors
 
 from app.services.ble_service import fetch_all_ble_sensors
-from app.services.branch_service import record_cycle_branch_history
 from app.services.climate_service import (
     build_sensor_record,
     calculate_climate_metrics,
@@ -218,8 +218,6 @@ async def lifespan(app: FastAPI):
                             sensor_record, temp_sensor_id=temp_id
                         )
                     finally:
-                        # Record 1-to-1 branch activity snapshot for this cycle after heating evaluation.
-                        await record_cycle_branch_history(now_id)
                         await refresh_header()
                 else:
                     work_log.warning(
@@ -363,6 +361,7 @@ async def require_sensor_setup(request: Request, call_next):
 register_error_handlers(app)
 app.mount("/static", StaticFiles(directory="static"), name="static")
 app.include_router(dashboard_router.router)
+app.include_router(ventilation_router.router)
 app.include_router(gas_router.router)
 app.include_router(graphs_router.router)
 app.include_router(settings_router.router)

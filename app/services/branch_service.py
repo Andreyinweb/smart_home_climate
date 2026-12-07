@@ -1,11 +1,13 @@
 # app/services/branch_service.py
 
 """
-Dynamic heating branch management, history snapshots, and deletion safety checks.
+Dynamic heating branch management, switch-event history, and deletion safety checks.
 
 `heating_branches` starts completely empty (0 rows) and is populated dynamically
-by the user. Branches that already appear in `heating_branch_history`,
-`history_of_heating`, or have a fitted `loss_coeff_k` cannot be deleted.
+by the user. `heating_branch_history` records ONLY branch switch events aligned to
+the latest `table_sensor_data(id)` (ignoring reverted changes within one polling cycle).
+Branches that already appear in `heating_branch_history`, `history_of_heating`,
+or have a fitted `loss_coeff_k` cannot be deleted.
 """
 
 import asyncio
@@ -268,10 +270,60 @@ def update_branch_sync(
         return _run(c)
 
 
+def _record_branch_switch_event_sync(c: sqlite3.Connection) -> None:
+    """
+    Persist a branch-switch event in heating_branch_history anchored to the latest
+    table_sensor_data(id). If the resulting active set matches the state before the
+    current cycle (user toggled back within one polling interval), remove the row.
+    """
+    try:
+        tables = {
+            r["name"]
+            for r in crud.query_sync(
+                "SELECT name FROM sqlite_master WHERE type='table';", conn=c
+            )
+        }
+        if "heating_branch_history" not in tables or "table_sensor_data" not in tables:
+            return
+
+        latest_sensor = crud.query_sync(
+            "SELECT id FROM table_sensor_data ORDER BY id DESC LIMIT 1;", conn=c
+        )
+        if not latest_sensor:
+            return
+        cur_id = int(latest_sensor[0]["id"])
+
+        new_ids = get_active_branch_ids_sync(conn=c)
+        new_set = set(new_ids)
+
+        prev_rows = crud.query_sync(
+            "SELECT active_branches FROM heating_branch_history WHERE id < ? ORDER BY id DESC LIMIT 1;",
+            (cur_id,),
+            conn=c,
+        )
+        if prev_rows and parse_active_branches_json(prev_rows[0].get("active_branches")) == new_set:
+            crud.delete_sync(
+                "heating_branch_history", pk=cur_id, pk_col="id", conn=c
+            )
+            return
+
+        h_rows = crud.get_sync("heating_table", pk=1, pk_col="id", conn=c)
+        is_heating = bool(h_rows[0].get("status_heating")) if h_rows else False
+        payload = {
+            "id": cur_id,
+            "active_branches": json.dumps(new_ids),
+            "heating_on": is_heating,
+            "updated_at": _now_str(),
+        }
+        crud.upsert_sync("heating_branch_history", [payload], pk_col="id", conn=c)
+    except sqlite3.OperationalError:
+        return
+
+
 def toggle_branch_sync(
     branch_id: int, conn: Optional[sqlite3.Connection] = None
 ) -> Dict[str, Any]:
-    """Toggle is_active for branch_id and return updated row."""
+    """Toggle is_active for branch_id, record switch event, and return updated row."""
     def _run(c: sqlite3.Connection) -> Dict[str, Any]:
         rows = crud.get_sync("heating_branches", pk=branch_id, pk_col="id", conn=c)
         if not rows:
@@ -281,6 +333,7 @@ def toggle_branch_sync(
         cur["is_active"] = new_active
         cur["updated_at"] = _now_str()
         crud.upsert_sync("heating_branches", [cur], pk_col="id", conn=c, log_to_api=True)
+        _record_branch_switch_event_sync(c)
         api_log.info(
             f"Heating branch #{branch_id} ({cur.get('name')}) set active={new_active}.",
             extra={

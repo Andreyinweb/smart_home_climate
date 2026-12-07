@@ -41,13 +41,14 @@ async def update_gas_meter(
     request: Request,
     gas_meter: Optional[float] = Form(None),
     value: Optional[float] = Form(None),
+    coolant_temp: Optional[float] = Form(None),
     start_of_month_gas_meter: Optional[float] = Form(None),
     start_of_month_gas: Optional[float] = Form(None),
     start_gas: Optional[float] = Form(None),
     templates: Jinja2Templates = Depends(get_templates),
     service: GasEngineService = Depends(),
 ) -> Any:
-    """Validate submitted gas readings, recalculate metrics, and redirect to /gas."""
+    """Validate submitted gas readings and coolant temperature, recalculate metrics, and redirect to /gas."""
     actual_gas_meter = gas_meter if gas_meter is not None else value
     actual_start_gas = (
         start_of_month_gas_meter
@@ -64,9 +65,21 @@ async def update_gas_meter(
             status_code=status.HTTP_400_BAD_REQUEST,
         )
 
+    if coolant_temp is None or coolant_temp <= 0:
+        context = await service.get_gas_page_context(
+            error=t("gas.err_missing_coolant_temp")
+        )
+        return templates.TemplateResponse(
+            request=request,
+            name=get_template_path("gas.html", request),
+            context=context,
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+
     try:
         input_dto = GasUpdateInputSchema(
             gas_meter=actual_gas_meter,
+            coolant_temp=coolant_temp,
             start_of_month_gas_meter=actual_start_gas,
         )
         await service.update_gas_meter(input_dto)
@@ -109,7 +122,7 @@ async def get_gas_table_page(
     templates: Jinja2Templates = Depends(get_templates),
     service: GasEngineService = Depends(),
 ) -> Any:
-    """Render full 22-column latest record from gas_table and branch K_i breakdown."""
+    """Render full latest record from gas_table and branch K_i breakdown."""
     context = await service.get_gas_table_context()
     return templates.TemplateResponse(
         request=request,

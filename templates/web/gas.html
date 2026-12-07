@@ -32,6 +32,18 @@
         <div class="label">{{ t('gas.card_cost') }}</div>
         <b class="text-green">{{ cost_of_gas if cost_of_gas else '0.00' }}</b>
     </div>
+    <div class="stat">
+        <div class="label">{{ t('gas.card_coolant_temp') }}</div>
+        <b>{{ coolant_temp_display if coolant_temp_display else '—' }}</b>
+    </div>
+    <div class="stat">
+        <div class="label">{{ t('gas.card_boiler_rate') }}</div>
+        <b class="text-blue">{{ gas_interval_boiler_hour_display if gas_interval_boiler_hour_display else '—' }}</b>
+    </div>
+    <div class="stat">
+        <div class="label">{{ t('gas.card_boiler_rate_month') }}</div>
+        <b>{{ gas_per_boiler_hour_display if gas_per_boiler_hour_display else '—' }}</b>
+    </div>
 </section>
 
 <!-- METER INPUT FORM -->
@@ -43,6 +55,13 @@
         <input type="number" id="gas_meter" name="gas_meter" class="inp"
                step="0.001" min="0" placeholder="{{ t('gas.placeholder_meter') }}"
                value="{{ gas_input_value if gas_input_value else '' }}" required>
+    </div>
+
+    <div class="field">
+        <label class="label" for="coolant_temp">{{ t('gas.label_coolant_temp') }}</label>
+        <input type="number" id="coolant_temp" name="coolant_temp" class="inp"
+               step="0.5" min="1" max="120" placeholder="{{ t('gas.placeholder_coolant_temp') }}"
+               value="{{ coolant_temp_input_value if coolant_temp_input_value else '' }}" required>
     </div>
 
     <div class="field">

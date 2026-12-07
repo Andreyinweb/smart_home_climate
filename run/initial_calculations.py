@@ -188,8 +188,12 @@ _GAS_CALCULATED_COLS: Tuple[str, ...] = (
     "gas_per_hour",
     "gas_per_day",
     "gas_per_month",
+    "boiler_hours_month",
+    "gas_per_boiler_hour",
     "gas_interval_hour",
     "gas_interval_day",
+    "boiler_hours_interval",
+    "gas_interval_boiler_hour",
     "delta_T_interval",
     "interval_coefficient_gas",
     "hot_water_per_month",
@@ -735,6 +739,15 @@ def recalculate_gas_table(conn: sqlite3.Connection, overwrite: bool) -> None:
             else None
         )
 
+        boiler_hours_month = GasEngineService.compute_boiler_hours_sync(
+            conn, month_start_ts, ts_str
+        )
+        boiler_hours_interval = (
+            GasEngineService.compute_boiler_hours_sync(conn, prev_ts, ts_str)
+            if prev_ts
+            else None
+        )
+
         full_record = GasEngineService.calculate_full_record(
             record_id=row_id,
             timestamp_str=ts_str,
@@ -742,6 +755,9 @@ def recalculate_gas_table(conn: sqlite3.Connection, overwrite: bool) -> None:
             start_of_month_gas_meter=start_gas,
             price_gas=row_price,
             hot_water_per_hour=row_hw,
+            coolant_temp=row.get("coolant_temp"),
+            boiler_hours_month=boiler_hours_month,
+            boiler_hours_interval=boiler_hours_interval,
             avg_street_temp=avg_street,
             avg_indoor_temp=avg_indoor,
             prev_gas_meter=prev_meter,

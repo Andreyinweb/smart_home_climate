@@ -165,6 +165,7 @@ GAS_TABLE = [
     "timestamp TEXT NOT NULL",
     "start_of_month_gas_meter REAL",
     "gas_meter REAL",
+    "coolant_temp REAL",
     "gas_difference REAL",
     "average_street_temp REAL",
     "average_indoor_temp REAL",
@@ -172,8 +173,12 @@ GAS_TABLE = [
     "gas_per_hour REAL",
     "gas_per_day REAL",
     "gas_per_month REAL",
+    "boiler_hours_month REAL",
+    "gas_per_boiler_hour REAL",
     "gas_interval_hour REAL",
     "gas_interval_day REAL",
+    "boiler_hours_interval REAL",
+    "gas_interval_boiler_hour REAL",
     "delta_T_interval REAL",
     "interval_coefficient_gas REAL",
     "hot_water_per_month REAL",
@@ -235,6 +240,9 @@ VENTILATION_TABLE = [
     "id INTEGER PRIMARY KEY REFERENCES table_sensor_data(id) ON DELETE CASCADE",
     "status_ventilation BOOLEAN NOT NULL",
     "stop_vent_plus INTEGER",
+    "prev_programmer_mode TEXT",
+    "prev_temporarily REAL",
+    "prev_temporarily_time TEXT",
 ]
 
 HISTORY_OF_HEATING_TABLE = [

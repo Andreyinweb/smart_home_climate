@@ -1497,6 +1497,138 @@ class Programmer:
         self._evaluate_s(conn, new_mode, hysteresis)
         return new_mode
 
+    def _start_ventilation_override_s(
+        self,
+        conn,
+        current_mode: str,
+        hysteresis: float,
+        min_temp: float,
+        duration_hours: int,
+    ) -> Dict[str, Any]:
+        """
+        Save current programmer state and activate temporary mode at `min_temp`
+        for `duration_hours` (default 2h) to prevent heating during ventilation.
+        """
+        now = datetime.now()
+        now_str = now.strftime(_FMT)
+        temp_id, _ = self._get_active_sensor_ids_s(conn)
+        prev_row = self._get_sensor_row_s(conn, "programmer_temporarily", temp_id)
+
+        snapshot = {
+            "prev_programmer_mode": current_mode,
+            "prev_temporarily": (
+                float(prev_row["temporarily"])
+                if prev_row and prev_row.get("temporarily") is not None
+                else None
+            ),
+            "prev_temporarily_time": (
+                str(prev_row["temporarily_time"])
+                if prev_row and prev_row.get("temporarily_time")
+                else None
+            ),
+        }
+
+        target_dt = now + timedelta(hours=max(1, int(duration_hours)))
+        if temp_id is not None:
+            self._save_sensor_row_s(
+                conn,
+                "programmer_temporarily",
+                temp_id,
+                {
+                    "temporarily": float(min_temp),
+                    "temporarily_time": target_dt.strftime(_FMT),
+                    "updated_at": now_str,
+                },
+            )
+
+        new_mode = self._update_programmer_mode_s(
+            conn,
+            current_mode,
+            flag_temporarily=True,
+            flag_const=False,
+            flag_week=False,
+        )
+        self._evaluate_s(conn, new_mode, hysteresis, now=now)
+        logger.info(
+            f"[start_ventilation_override] Activated temporary mode {new_mode} at {min_temp}°C until {target_dt:%Y-%m-%d %H:%M:%S} (prev={current_mode})."
+        )
+        return snapshot
+
+    def _restore_after_ventilation_s(
+        self,
+        conn,
+        current_mode: str,
+        hysteresis: float,
+        prev_mode: Optional[str],
+        prev_temporarily: Optional[float],
+        prev_temporarily_time: Optional[str],
+    ) -> bool:
+        """
+        Restore pre-ventilation programmer mode if temporary override is still active.
+        Skips restoration when the 2h timer already expired or user changed mode manually.
+        """
+        if not prev_mode or current_mode not in (
+            "PROGRAMMER_TEMPORARILY_CONST",
+            "PROGRAMMER_TEMPORARILY_WEEK",
+        ):
+            return False
+
+        now = datetime.now()
+        now_str = now.strftime(_FMT)
+        temp_id, _ = self._get_active_sensor_ids_s(conn)
+
+        if prev_mode in ("PROGRAMMER_TEMPORARILY_CONST", "PROGRAMMER_TEMPORARILY_WEEK"):
+            if (
+                prev_temporarily is not None
+                and prev_temporarily_time
+                and not self._is_temporarily_expired(
+                    {"temporarily_time": prev_temporarily_time}, now
+                )
+                and temp_id is not None
+            ):
+                self._save_sensor_row_s(
+                    conn,
+                    "programmer_temporarily",
+                    temp_id,
+                    {
+                        "temporarily": float(prev_temporarily),
+                        "temporarily_time": prev_temporarily_time,
+                        "updated_at": now_str,
+                    },
+                )
+                target_mode = prev_mode
+            else:
+                target_mode = (
+                    "PROGRAMMER_WEEK"
+                    if prev_mode == "PROGRAMMER_TEMPORARILY_WEEK"
+                    else "PROGRAMMER_CONST"
+                )
+        elif prev_mode in ("PROGRAMMER_CONST", "PROGRAMMER_WEEK"):
+            target_mode = prev_mode
+        else:
+            target_mode = (
+                "PROGRAMMER_WEEK"
+                if current_mode == "PROGRAMMER_TEMPORARILY_WEEK"
+                else "PROGRAMMER_CONST"
+            )
+
+        if target_mode in ("PROGRAMMER_WEEK", "PROGRAMMER_TEMPORARILY_WEEK"):
+            self._ensure_heating_schedule_current_s(conn, now=now)
+
+        if target_mode != current_mode:
+            db.upsert_sync(
+                "settings_table",
+                [{"id": 1, "programmer_mode": target_mode}],
+                pk_col="id",
+                conn=conn,
+            )
+
+        self._evaluate_s(conn, target_mode, hysteresis, now=now)
+        logger.info(
+            f"[restore_after_ventilation] Restored programmer mode {current_mode} -> {target_mode}."
+        )
+        return True
+
     # ------------------------------------------------------------------
     # Public async API (each call = one thread, one connection, one transaction)
     # ------------------------------------------------------------------
@@ -1648,6 +1780,36 @@ class Programmer:
         mode, hysteresis = await self._load_ctx()
         return await self._tx(
             self._shift_week_group_s, row_id, mode, hysteresis, datetime.now()
+        )
+
+    async def start_ventilation_override(
+        self, min_temp: float, duration_hours: int = 2
+    ) -> Dict[str, Any]:
+        """Switch programmer to temporary min_temp mode for duration_hours and return snapshot."""
+        mode, hysteresis = await self._load_ctx()
+        return await self._tx(
+            self._start_ventilation_override_s,
+            mode,
+            hysteresis,
+            min_temp,
+            duration_hours,
+        )
+
+    async def restore_after_ventilation(
+        self,
+        prev_mode: Optional[str],
+        prev_temporarily: Optional[float] = None,
+        prev_temporarily_time: Optional[str] = None,
+    ) -> bool:
+        """Restore programmer mode saved prior to ventilation start (if still in override)."""
+        mode, hysteresis = await self._load_ctx()
+        return await self._tx(
+            self._restore_after_ventilation_s,
+            mode,
+            hysteresis,
+            prev_mode,
+            prev_temporarily,
+            prev_temporarily_time,
         )
 
     # --- Thin async wrappers kept for compatibility with other modules ---

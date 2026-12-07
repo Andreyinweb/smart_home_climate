@@ -12,6 +12,9 @@ class GasUpdateInputSchema(BaseModel):
     gas_meter: float = Field(
         ..., gt=0, description="Current gas meter reading (m3)"
     )
+    coolant_temp: float = Field(
+        ..., gt=0, le=120, description="Boiler coolant (supply) temperature (C)"
+    )
     start_of_month_gas_meter: Optional[float] = Field(
         default=None, ge=0, description="Start-of-month gas meter reading (m3)"
     )
@@ -22,6 +25,13 @@ class GasUpdateInputSchema(BaseModel):
         if not math.isfinite(value):
             raise ValueError("Gas meter reading must be a finite number.")
         return round(value, 3)
+
+    @field_validator("coolant_temp")
+    @classmethod
+    def validate_coolant_temp(cls, value: float) -> float:
+        if not math.isfinite(value) or value <= 0 or value > 120:
+            raise ValueError("Coolant temperature must be between 0 and 120 C.")
+        return round(value, 1)
 
     @field_validator("start_of_month_gas_meter")
     @classmethod
@@ -34,7 +44,7 @@ class GasUpdateInputSchema(BaseModel):
 
 
 class GasRecordSchema(BaseModel):
-    """Full 22-column schema matching gas_table in SQLite."""
+    """Full schema matching gas_table in SQLite."""
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -42,6 +52,7 @@ class GasRecordSchema(BaseModel):
     timestamp: str
     start_of_month_gas_meter: Optional[float] = None
     gas_meter: Optional[float] = None
+    coolant_temp: Optional[float] = None
     gas_difference: Optional[float] = None
     average_street_temp: Optional[float] = None
     average_indoor_temp: Optional[float] = None
@@ -49,8 +60,12 @@ class GasRecordSchema(BaseModel):
     gas_per_hour: Optional[float] = None
     gas_per_day: Optional[float] = None
     gas_per_month: Optional[float] = None
+    boiler_hours_month: Optional[float] = None
+    gas_per_boiler_hour: Optional[float] = None
     gas_interval_hour: Optional[float] = None
     gas_interval_day: Optional[float] = None
+    boiler_hours_interval: Optional[float] = None
+    gas_interval_boiler_hour: Optional[float] = None
     delta_T_interval: Optional[float] = None
     interval_coefficient_gas: Optional[float] = None
     hot_water_per_month: Optional[float] = None
@@ -80,9 +95,13 @@ class GasPageContextSchema(BaseModel):
     current_gas: str = "—"
     start_of_month_gas: str = "0.000"
     gas_input_value: str = ""
+    coolant_temp_input_value: str = ""
     start_gas_input_value: str = ""
     gas_difference: str = "0.000"
     cost_of_gas: str = "0.00"
+    coolant_temp_display: str = "—"
+    gas_per_boiler_hour_display: str = "—"
+    gas_interval_boiler_hour_display: str = "—"
     timestamp: str = "—"
     error: Optional[str] = None
     branch_analytics: List[Any] = Field(default_factory=list)

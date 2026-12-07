@@ -7,6 +7,7 @@ statistics persistence in period_link_stats, and in-memory cycle climate cache.
 """
 
 import asyncio
+from bisect import bisect_right
 import logging
 import math
 import sqlite3
@@ -359,13 +360,10 @@ def _load_branch_history_map(
     start_id: Optional[int] = None,
     stop_id: Optional[int] = None,
 ) -> Dict[int, Tuple[Set[int], bool]]:
-    """Load heating_branch_history as {cycle_id: (active_branch_ids, heating_on)}."""
+    """Load heating_branch_history switch events up to stop_id as {event_id: (active_branch_ids, heating_on)}."""
     try:
         conds: List[str] = []
         params: List[Any] = []
-        if start_id is not None:
-            conds.append("id >= ?")
-            params.append(int(start_id))
         if stop_id is not None:
             conds.append("id <= ?")
             params.append(int(stop_id))
@@ -393,23 +391,37 @@ def pair_branch_state(
     branch_history_by_id: Dict[int, Tuple[Set[int], bool]],
     fallback_active_branches: Set[int],
     fallback_heating_on: bool = True,
+    sorted_history_ids: Optional[List[int]] = None,
 ) -> str:
     """
     Determine branch pairing state ('both_on', 'source_only', 'target_only', 'both_off')
     for a (target, source) sensor link at cycle row_id.
 
-    If target_branch or source_branch is 0 (unassigned), it follows overall heating_on.
-    If no branch history row exists for row_id, falls back to current active branches.
+    Resolves active branches from the latest switch event <= row_id in sparse
+    heating_branch_history, while boiler heating_on comes from fallback_heating_on
+    (derived from history_of_heating periods) or the exact event when fallback is unset.
     """
-    entry = branch_history_by_id.get(int(row_id))
-    if entry is not None:
-        active_set, heating_on = entry
+    if branch_history_by_id:
+        if row_id in branch_history_by_id:
+            active_set = branch_history_by_id[int(row_id)][0]
+        else:
+            keys = (
+                sorted_history_ids
+                if sorted_history_ids is not None
+                else sorted(branch_history_by_id.keys())
+            )
+            idx = bisect_right(keys, int(row_id)) - 1
+            active_set = (
+                branch_history_by_id[keys[idx]][0]
+                if idx >= 0
+                else fallback_active_branches
+            )
     else:
         active_set = fallback_active_branches
-        heating_on = fallback_heating_on
 
-    t_on = bool(heating_on) and (target_branch <= 0 or target_branch in active_set)
-    s_on = bool(heating_on) and (source_branch <= 0 or source_branch in active_set)
+    heating_on = bool(fallback_heating_on)
+    t_on = heating_on and (target_branch <= 0 or target_branch in active_set)
+    s_on = heating_on and (source_branch <= 0 or source_branch in active_set)
 
     if t_on and s_on:
         return BRANCH_BOTH_ON
@@ -447,13 +459,11 @@ def _load_pairs(
         return []
 
     if branch_history_by_id is None:
-        min_id = min((int(r["id"]) for r in rows), default=None)
         max_id = max((int(r["id"]) for r in rows), default=None)
-        branch_history_by_id = (
-            _load_branch_history_map(c, min_id, max_id) if min_id is not None else {}
-        )
+        branch_history_by_id = _load_branch_history_map(c, stop_id=max_id)
     if fallback_active_branches is None:
         fallback_active_branches = set(get_active_branch_ids_sync(conn=c))
+    sorted_history_ids = sorted(branch_history_by_id.keys())
 
     pairs: List[_Pair] = []
     for row in reversed(rows):
@@ -468,6 +478,7 @@ def _load_pairs(
             branch_history_by_id,
             fallback_active_branches,
             fallback_heating_on=(state in (STATE_HEAT, STATE_BOTH)),
+            sorted_history_ids=sorted_history_ids,
         )
         pairs.append(pair._replace(state=state, tail_step=tail_step, branch_state=b_state))
     return pairs
@@ -1679,10 +1690,11 @@ def _sensor_num(sensor_data: Dict[str, Any], prefix: str, sid: Optional[int]) ->
         return 0.0
 
 
-def _settings_signature(sys_settings: Any) -> Tuple[float, float]:
+def _settings_signature(sys_settings: Any) -> Tuple[float, float, float]:
     abs_tol = float(getattr(sys_settings, "absolute_humidity_tolerance", 0.5) or 0.5)
     target_rh = float(getattr(sys_settings, "target_rh", 60.0) or 60.0)
-    return abs_tol, target_rh
+    min_humi = float(getattr(sys_settings, "minimum_humidity", 0.0) or 0.0)
+    return abs_tol, target_rh, min_humi
 
 
 def calculate_climate_metrics(
@@ -1707,7 +1719,7 @@ def calculate_climate_metrics(
                 h_rows = crud.get_sync("heating_table", pk=1, conn=c)
                 heating_row = h_rows[0] if h_rows else {}
 
-    abs_tolerance, target_rh = _settings_signature(sys_settings)
+    abs_tolerance, target_rh, min_humidity = _settings_signature(sys_settings)
     street_id, temp_id, humi_id = _select_climate_sensors(
         sensors, heating_row=heating_row
     )
@@ -1743,10 +1755,14 @@ def calculate_climate_metrics(
             )
 
     indoor_ah_ref = a_humi if humi_id is not None else a_main
+    indoor_rh_ref = h_humi if humi_id is not None else h_main
     indoor_temp_ref = t_humi if humi_id is not None else t_main
     humidity_diff = round(indoor_ah_ref - a_street, 2)
 
-    if humidity_diff >= abs_tolerance:
+    if indoor_rh_ref < min_humidity:
+        vent_status = False
+        vent_time_val = 0
+    elif humidity_diff >= abs_tolerance:
         vent_status = True
         temp_diff = abs(t_main - s_temp)
         vent_time_val = round(10.4 / math.sqrt(temp_diff)) if temp_diff > 0 else 0
