@@ -376,7 +376,7 @@
 </section>
 
 <!-- MANUAL NON-BLE THERMOMETER / HYGROMETER READINGS -->
-<section class="page-head">
+<section class="page-head" id="manualSection">
     <h1>{{ t('sensors.manual_title') }}</h1>
 </section>
 
@@ -426,29 +426,41 @@
     <div class="label">{{ t('sensors.manual_no_virtual') }}</div>
     {% endif %}
 
-    {% if recent_manual_readings %}
     <div class="sep"></div>
-    <div class="card-title">{{ t('sensors.manual_recent') }}</div>
-    <table class="t">
-        <thead>
-            <tr>
-                <th>{{ t('sensors.manual_sensor') }}</th>
-                <th>{{ t('unit.temp_c') }}</th>
-                <th>{{ t('unit.rh_pct') }}</th>
-                <th>{{ t('sensors.manual_timestamp') }}</th>
-            </tr>
-        </thead>
-        <tbody>
-            {% for mr in recent_manual_readings %}
-            <tr>
-                <td>#{{ mr.sensor_id }} · {{ mr.sensor_name or '' }}<small>{{ mr.system_state }}{% if mr.applied_calibration %} · EMA{% endif %}</small></td>
-                <td>{{ '%.1f'|format(mr.temp) }}</td>
-                <td>{% if mr.humi is not none %}{{ '%.1f'|format(mr.humi) }}{% else %}—{% endif %}</td>
-                <td>{{ mr.timestamp }}</td>
-            </tr>
-            {% endfor %}
-        </tbody>
-    </table>
+    <form class="manual-date-bar" action="/sensors#manualSection" method="get" id="manualDateForm">
+        <label class="label" for="manual_date_filter">{{ t('sensors.manual_date_label') }}</label>
+        <input type="date" id="manual_date_filter" name="manual_date" class="inp" value="{{ manual_date }}">
+        <button type="submit" class="btn btn-ghost btn-sm">{{ t('sensors.manual_date_show') }}</button>
+    </form>
+
+    {% if manual_readings %}
+    <div class="stack">
+        {% for mr in manual_readings %}
+        <div class="branch-row manual-row">
+            <div class="manual-row-head">
+                <div class="manual-row-title">#{{ mr.sensor_id }} · {{ mr.sensor_name or '' }}</div>
+                <span class="label">#{{ mr.cycle_id if mr.cycle_id is not none else '—' }} · {{ mr.timestamp }} · {{ mr.system_state }}</span>
+            </div>
+            {% if mr.notes %}
+            <div class="label">{{ mr.notes }}</div>
+            {% endif %}
+            <div class="manual-row-actions">
+                <form class="manual-edit" action="/api/sensors/manual-reading/{{ mr.id }}/update" method="post">
+                    <input type="hidden" name="manual_date" value="{{ manual_date }}">
+                    <input type="number" step="0.1" name="temp" class="inp mr-num" value="{{ '%.1f'|format(mr.temp) }}" required aria-label="{{ t('unit.temp_c') }}">
+                    <input type="number" step="0.1" min="0" max="100" name="humi" class="inp mr-num" value="{% if mr.humi is not none %}{{ '%.1f'|format(mr.humi) }}{% endif %}" placeholder="%" aria-label="{{ t('unit.rh_pct') }}">
+                    <button type="submit" class="btn btn-ghost btn-sm">{{ t('heat.branch_save') }}</button>
+                </form>
+                <form action="/api/sensors/manual-reading/{{ mr.id }}/delete" method="post">
+                    <input type="hidden" name="manual_date" value="{{ manual_date }}">
+                    <button type="submit" class="btn-del" title="{{ t('sensors.manual_delete') }}" aria-label="{{ t('sensors.manual_delete') }}">×</button>
+                </form>
+            </div>
+        </div>
+        {% endfor %}
+    </div>
+    {% else %}
+    <div class="label">{{ t('sensors.manual_empty_date') }}</div>
     {% endif %}
 </section>
 
@@ -706,6 +718,14 @@
                 linksList.appendChild(card);
                 bindLinkCard(card);
             }
+        });
+    }
+
+    var manualDateInput = document.getElementById('manual_date_filter');
+    var manualDateForm = document.getElementById('manualDateForm');
+    if (manualDateInput && manualDateForm) {
+        manualDateInput.addEventListener('change', function () {
+            manualDateForm.submit();
         });
     }
 })();

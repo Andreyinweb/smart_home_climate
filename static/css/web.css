@@ -169,6 +169,13 @@ table.t th:nth-child(4){width:20%}
 .branch-toggle-row{display:flex;align-items:center;justify-content:space-between;gap:.5rem;
   padding:.375rem .5rem;border-radius:.5rem;background:var(--inner);border:1px solid var(--line)}
 .branch-toggle-name{font-size:.8125rem;font-weight:500}
+.manual-date-bar{display:flex;align-items:center;gap:.375rem;flex-wrap:wrap}
+.manual-date-bar .inp{flex:1 1 8.5rem;width:auto}
+.manual-row-head{display:flex;align-items:baseline;justify-content:space-between;gap:.375rem;flex-wrap:wrap}
+.manual-row-title{font-size:.8125rem;font-weight:500}
+.manual-row-actions{display:flex;align-items:center;justify-content:space-between;gap:.375rem}
+.manual-edit{display:flex;align-items:center;gap:.3125rem;flex:1 1 auto}
+.manual-edit .mr-num{flex:1 1 4rem;min-width:3.5rem}
 
 /* Batteries */
 .volts{display:flex;flex-wrap:wrap;justify-content:space-between;gap:.25rem .75rem;font-size:.75rem;margin-top:.125rem}

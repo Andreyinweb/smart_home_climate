@@ -135,6 +135,13 @@ class ManualSensorReadingInput(BaseModel):
         return text or None
 
 
+class ManualSensorReadingUpdateInput(BaseModel):
+    """Input schema for editing temp and optional humi of an existing manual reading."""
+
+    temp: float = Field(ge=-60.0, le=80.0)
+    humi: Optional[float] = Field(default=None, ge=0.0, le=100.0)
+
+
 class ManualSensorReadingRecord(BaseModel):
     """Row schema for manual_sensor_readings."""
 

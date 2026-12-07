@@ -19,6 +19,7 @@ from app.dependencies import get_template_path, get_templates
 from app.schemas.sensor_schema import (
     INDOOR_SENSOR_ROLES,
     ManualSensorReadingInput,
+    ManualSensorReadingUpdateInput,
     SensorLinkRecord,
     SensorLinkType,
     SensorRecord,
@@ -29,9 +30,11 @@ from app.services import branch_service
 from app.services.climate_service import (
     MIN_CALIBRATION_PAIRS,
     calibrate_sensor_links_sync,
+    delete_manual_reading_sync,
     invalidate_climate_cache,
     record_manual_reading_sync,
     transfer_physical_sensor_sync,
+    update_manual_reading_sync,
 )
 from app.services.header_service import refresh_header
 
@@ -64,9 +67,21 @@ def _sensor_columns_for_id(sensor_id: int) -> Dict[str, str]:
     }
 
 
-def _load_recent_manual_readings_sync(limit: int = 10) -> List[Dict[str, Any]]:
+def _normalize_manual_date(raw: Optional[str]) -> str:
+    """Validate YYYY-MM-DD date string or return today's date."""
+    text = str(raw or "").strip()
+    if len(text) == 10:
+        try:
+            datetime.strptime(text, "%Y-%m-%d")
+            return text
+        except ValueError:
+            pass
+    return datetime.now().strftime("%Y-%m-%d")
+
+
+def _load_manual_readings_for_date_sync(date_str: str) -> List[Dict[str, Any]]:
     try:
-        return crud.query_sync(queries.RECENT_MANUAL_READINGS, (int(limit),))
+        return crud.query_sync(queries.MANUAL_READINGS_BY_DATE, (f"{date_str}%",))
     except Exception:
         return []
 
@@ -228,6 +243,14 @@ def _notices_from_query(request: Request) -> Dict[str, Optional[str]]:
             else t("sensors.manual_cal_skipped", state=state_val)
         )
         manual_notice = f"{base_msg} ({detail})"
+    elif "manual_updated" in qp and qp["manual_updated"].isdigit():
+        manual_notice = t(
+            "sensors.manual_updated_notice", sensor_id=int(qp["manual_updated"])
+        )
+    elif "manual_deleted" in qp and qp["manual_deleted"].isdigit():
+        manual_notice = t(
+            "sensors.manual_deleted_notice", sensor_id=int(qp["manual_deleted"])
+        )
 
     return {
         "cal_notice_message": cal_notice,
@@ -243,6 +266,7 @@ async def _load_sensors_context(
     transfer_error_message: Optional[str] = None,
     manual_error_message: Optional[str] = None,
     branch_error_message: Optional[str] = None,
+    manual_date: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Prepare template context for /sensors page."""
     await asyncio.to_thread(ensure_street_sensor_sync)
@@ -318,7 +342,12 @@ async def _load_sensors_context(
 
     branches = await branch_service.list_branches()
     branch_has_stats = await branch_service.get_branch_stats_flags()
-    recent_manual_readings = await asyncio.to_thread(_load_recent_manual_readings_sync, 10)
+    selected_manual_date = _normalize_manual_date(
+        manual_date or request.query_params.get("manual_date")
+    )
+    manual_readings = await asyncio.to_thread(
+        _load_manual_readings_for_date_sync, selected_manual_date
+    )
 
     is_first_setup = not getattr(request.app.state, "sensors_ready", False)
     is_web = get_template_path("sensors.html", request).startswith("web/")
@@ -349,7 +378,8 @@ async def _load_sensors_context(
         "branches": branches,
         "branch_has_stats": branch_has_stats,
         "min_calibration_pairs": MIN_CALIBRATION_PAIRS,
-        "recent_manual_readings": recent_manual_readings,
+        "manual_date": selected_manual_date,
+        "manual_readings": manual_readings,
         "empty_new_sensor": _draft_indoor_sensor(max_id + 1),
         "next_sensor_id": max_id + 1,
         "roles": list(INDOOR_SENSOR_ROLES),
@@ -881,7 +911,7 @@ async def record_manual_reading(
     request: Request,
     templates: Jinja2Templates = Depends(get_templates),
 ) -> Any:
-    """Save a manual reading from a non-BLE room thermometer/hygrometer."""
+    """Save an authoritative manual reading from a non-BLE room thermometer/hygrometer."""
     form_data = await request.form()
 
     try:
@@ -924,8 +954,88 @@ async def record_manual_reading(
 
     cal_flag = 1 if res.get("applied_calibration") else 0
     state_val = res.get("system_state", "rest")
+    target_date = _normalize_manual_date(str(res.get("timestamp") or "")[:10])
     return RedirectResponse(
-        url=f"/sensors?manual={res['sensor_id']}&cal_applied={cal_flag}&state={state_val}",
+        url=(
+            f"/sensors?manual_date={target_date}"
+            f"&manual={res['sensor_id']}&cal_applied={cal_flag}&state={state_val}#manualSection"
+        ),
+        status_code=status.HTTP_303_SEE_OTHER,
+    )
+
+
+@router.post("/api/sensors/manual-reading/{reading_id}/update")
+async def update_manual_reading(
+    reading_id: int,
+    request: Request,
+    templates: Jinja2Templates = Depends(get_templates),
+) -> Any:
+    """Update temp and optional humi of an existing manual reading and linked table_sensor_data cell."""
+    form_data = await request.form()
+    target_date = _normalize_manual_date(form_data.get("manual_date"))
+
+    try:
+        raw_temp = str(form_data.get("temp", "")).strip()
+        if not raw_temp:
+            raise ValueError(t("sensors.err_manual_invalid"))
+        raw_humi = str(form_data.get("humi", "")).strip()
+
+        dto = ManualSensorReadingUpdateInput(
+            temp=float(raw_temp),
+            humi=float(raw_humi) if raw_humi else None,
+        )
+        res = await asyncio.to_thread(
+            update_manual_reading_sync,
+            reading_id=reading_id,
+            temp=dto.temp,
+            humi=dto.humi,
+        )
+    except (ValidationError, ValueError) as exc:
+        api_log.warning(f"POST /api/sensors/manual-reading/{reading_id}/update rejected: {exc}")
+        context = await _load_sensors_context(
+            request, manual_error_message=str(exc), manual_date=target_date
+        )
+        return templates.TemplateResponse(
+            request=request,
+            name=get_template_path("sensors.html", request),
+            context=context,
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+
+    return RedirectResponse(
+        url=f"/sensors?manual_date={target_date}&manual_updated={res['sensor_id']}#manualSection",
+        status_code=status.HTTP_303_SEE_OTHER,
+    )
+
+
+@router.post("/api/sensors/manual-reading/{reading_id}/delete")
+async def delete_manual_reading(
+    reading_id: int,
+    request: Request,
+    templates: Jinja2Templates = Depends(get_templates),
+) -> Any:
+    """Delete a manual reading, clear its values in table_sensor_data, and recalculate if possible."""
+    form_data = await request.form()
+    target_date = _normalize_manual_date(form_data.get("manual_date"))
+
+    try:
+        res = await asyncio.to_thread(
+            delete_manual_reading_sync, reading_id=reading_id
+        )
+    except ValueError as exc:
+        api_log.warning(f"POST /api/sensors/manual-reading/{reading_id}/delete rejected: {exc}")
+        context = await _load_sensors_context(
+            request, manual_error_message=str(exc), manual_date=target_date
+        )
+        return templates.TemplateResponse(
+            request=request,
+            name=get_template_path("sensors.html", request),
+            context=context,
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+
+    return RedirectResponse(
+        url=f"/sensors?manual_date={target_date}&manual_deleted={res['sensor_id']}#manualSection",
         status_code=status.HTTP_303_SEE_OTHER,
     )
 

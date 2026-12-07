@@ -66,6 +66,15 @@ RECENT_MANUAL_READINGS = (
     "ORDER BY m.id DESC LIMIT ?;"
 )
 
+# Manual thermometer/hygrometer readings for a specific date YYYY-MM-DD (latest first).
+MANUAL_READINGS_BY_DATE = (
+    "SELECT m.*, s.name AS sensor_name, s.room AS sensor_room "
+    "FROM manual_sensor_readings AS m "
+    "LEFT JOIN name_sensor AS s ON s.id = m.sensor_id "
+    "WHERE m.timestamp LIKE ? "
+    "ORDER BY m.timestamp DESC, m.id DESC;"
+)
+
 
 def build_sensor_graph_range_query(
     sensor_ids: Iterable[int], metric_prefix: str
