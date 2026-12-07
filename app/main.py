@@ -36,6 +36,7 @@ from app.services.climate_service import (
     build_sensor_record,
     calculate_climate_metrics,
     invalidate_climate_cache,
+    run_daily_climate_maintenance,
 )
 from app.services.header_service import refresh_header
 from app.services import weather_service
@@ -105,6 +106,7 @@ async def lifespan(app: FastAPI):
     async def ble_polling_loop():
         await app.state.sensors_ready_event.wait()
         last_backup_date: str | None = None
+        last_daily_calc_date: str | None = None
 
         while True:
             timestamp_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -236,6 +238,10 @@ async def lifespan(app: FastAPI):
                         max_daily_backups=1,
                     )
                     last_backup_date = today_str
+
+                if last_daily_calc_date != today_str:
+                    await run_daily_climate_maintenance()
+                    last_daily_calc_date = today_str
 
                 if settings.app_env.value == "PREVIOUS":
                     work_log.warning(

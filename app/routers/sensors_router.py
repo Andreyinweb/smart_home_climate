@@ -29,7 +29,6 @@ from app.services import branch_service
 from app.services.climate_service import (
     MIN_CALIBRATION_PAIRS,
     calibrate_sensor_links_sync,
-    get_calibration_readiness_sync,
     invalidate_climate_cache,
     record_manual_reading_sync,
     transfer_physical_sensor_sync,
@@ -246,7 +245,7 @@ async def _load_sensors_context(
     branch_error_message: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Prepare template context for /sensors page."""
-    ensure_street_sensor_sync()
+    await asyncio.to_thread(ensure_street_sensor_sync)
     rows = await crud.get(
         "name_sensor", start=1, order_col="id", order_asc=True, log_to_api=True
     )
@@ -319,7 +318,6 @@ async def _load_sensors_context(
 
     branches = await branch_service.list_branches()
     branch_has_stats = await branch_service.get_branch_stats_flags()
-    calibration_readiness = await asyncio.to_thread(get_calibration_readiness_sync)
     recent_manual_readings = await asyncio.to_thread(_load_recent_manual_readings_sync, 10)
 
     is_first_setup = not getattr(request.app.state, "sensors_ready", False)
@@ -350,7 +348,6 @@ async def _load_sensors_context(
         "link_types": [lt.value for lt in SensorLinkType],
         "branches": branches,
         "branch_has_stats": branch_has_stats,
-        "calibration_readiness": calibration_readiness,
         "min_calibration_pairs": MIN_CALIBRATION_PAIRS,
         "recent_manual_readings": recent_manual_readings,
         "empty_new_sensor": _draft_indoor_sensor(max_id + 1),
@@ -391,7 +388,7 @@ async def save_sensors(
     and complete first-start init.
     """
     form_data = await request.form()
-    ensure_street_sensor_sync()
+    await asyncio.to_thread(ensure_street_sensor_sync)
 
     existing_rows = await crud.get(
         "name_sensor", start=1, order_col="id", order_asc=True, log_to_api=True

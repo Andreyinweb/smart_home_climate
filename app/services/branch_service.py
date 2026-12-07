@@ -131,7 +131,7 @@ def branch_has_accumulated_stats_sync(
 
     try:
         hist_rows = crud.query_sync(
-            "SELECT active_branches FROM heating_branch_history WHERE active_branches IS NOT NULL;",
+            "SELECT DISTINCT active_branches FROM heating_branch_history WHERE active_branches IS NOT NULL;",
             conn=conn,
         )
         for r in hist_rows:
@@ -142,7 +142,7 @@ def branch_has_accumulated_stats_sync(
 
     try:
         heat_rows = crud.query_sync(
-            "SELECT active_branches FROM history_of_heating WHERE active_branches IS NOT NULL;",
+            "SELECT DISTINCT active_branches FROM history_of_heating WHERE active_branches IS NOT NULL;",
             conn=conn,
         )
         for r in heat_rows:
@@ -173,7 +173,7 @@ def get_branch_stats_flags_sync(
     for table in ("heating_branch_history", "history_of_heating"):
         try:
             rows = crud.query_sync(
-                f"SELECT active_branches FROM {table} WHERE active_branches IS NOT NULL;",
+                f"SELECT DISTINCT active_branches FROM {table} WHERE active_branches IS NOT NULL;",
                 conn=conn,
             )
             for r in rows:

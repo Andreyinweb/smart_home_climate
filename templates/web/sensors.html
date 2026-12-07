@@ -223,7 +223,6 @@
     <div class="stack" id="linksList">
         {% for lk in sensor_links %}
         {% set lidx = loop.index0 %}
-        {% set cal_info = calibration_readiness.get(lk.id) %}
         <section class="card stack link-card">
             <input type="hidden" name="link_row_index" value="{{ lidx }}">
             <input type="hidden" name="l_{{ lidx }}_id" value="{{ lk.id }}">
@@ -233,18 +232,9 @@
                 <button type="button" class="btn-del js-remove-link" title="{{ t('sensors.link_remove') }}" aria-label="{{ t('sensors.link_remove') }}">×</button>
             </div>
 
-            {% if lk.auto_calibrated_at or cal_info %}
+            {% if lk.auto_calibrated_at %}
             <div class="cal-meta">
-                {% if lk.auto_calibrated_at %}
                 <span class="cal-pill ok">{{ t('sensors.cal_badge', pairs=lk.calibration_pairs|default(0), ts=lk.auto_calibrated_at) }}</span>
-                {% endif %}
-                {% if cal_info %}
-                    {% if cal_info.ready %}
-                    <span class="cal-pill ok">{{ t('sensors.cal_ready', pairs=cal_info.rest_pairs) }}</span>
-                    {% else %}
-                    <span class="cal-pill">{{ t('sensors.cal_not_ready', need=cal_info.need, pairs=cal_info.rest_pairs, min_pairs=cal_info.min_pairs) }}</span>
-                    {% endif %}
-                {% endif %}
             </div>
             {% endif %}
 

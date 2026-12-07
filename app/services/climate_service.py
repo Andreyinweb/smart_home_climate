@@ -928,16 +928,18 @@ def _collect_rest_real_pairs_for_link(
     max_rows: int = HISTORY_LIMIT * 4,
 ) -> List[_Pair]:
     """Load real resting-state pairs (sensor_or_calc=1 on both sides) for calibration."""
-    where_flags = {
-        f"sensor_or_calc_{target_id}": 1,
-        f"sensor_or_calc_{source_id}": 1,
-    }
+    t_id = int(target_id)
+    s_id = int(source_id)
+    if t_id < 1 or s_id < 1:
+        return []
     try:
-        rows = crud.get_sync(
-            "table_sensor_data",
-            where=where_flags,
-            order_asc=False,
-            limit=max_rows,
+        rows = crud.query_sync(
+            f"SELECT id, timestamp, "
+            f"temp_{t_id}, humi_{t_id}, temp_{s_id}, humi_{s_id} "
+            f"FROM table_sensor_data "
+            f"WHERE sensor_or_calc_{t_id} = 1 AND sensor_or_calc_{s_id} = 1 "
+            f"ORDER BY id DESC LIMIT ?;",
+            (int(max_rows),),
             conn=c,
         )
     except sqlite3.OperationalError:
@@ -1058,6 +1060,32 @@ def calibrate_sensor_links_sync(
         if updated > 0:
             invalidate_climate_cache()
         return updated
+
+
+def run_daily_climate_maintenance_sync(
+    conn: Optional[sqlite3.Connection] = None,
+) -> Dict[str, int]:
+    """
+    Run heavy climate calculations once at startup and daily after 00:00:
+      1. Pre-compute period_link_stats for closed heating/ventilation periods.
+      2. Auto-calibrate sensor_links (temp_offset and ah_ratio) from live rest pairs.
+    """
+    with _connection(conn) as c:
+        stats_updated = refresh_period_stats(conn=c, limit=PERIODS_LIMIT)
+        calibrated_links = calibrate_sensor_links_sync(conn=c)
+        if stats_updated > 0 or calibrated_links > 0:
+            work_log.info(
+                f"Daily climate maintenance completed: period_stats={stats_updated}, calibrated_links={calibrated_links}."
+            )
+        return {
+            "period_stats": stats_updated,
+            "calibrated_links": calibrated_links,
+        }
+
+
+async def run_daily_climate_maintenance() -> Dict[str, int]:
+    """Async wrapper for daily climate maintenance."""
+    return await asyncio.to_thread(run_daily_climate_maintenance_sync)
 
 
 def transfer_physical_sensor_sync(
