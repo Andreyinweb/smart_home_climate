@@ -45,9 +45,9 @@
         ('/graphs', t('nav.graphs'), 'chart'),
         ('/gas/table', t('nav.table'), 'table'),
         ('/gas', t('nav.gas'), 'gauge'),
-        ('/sensors', t('nav.sensors'), 'sensors'),
         ('/settings', t('nav.settings'), 'gear')
     ] %}
+    {% set sensors_menu_open = path.startswith('/sensors') %}
 
     <div class="page">
 
@@ -124,7 +124,15 @@
                 <button class="drawer-close" id="menuClose" type="button" aria-label="{{ t('nav.close_menu') }}">{{ ico('close') }}</button>
             </div>
             {% for href, label, icon in menu_items %}
-            {% if href == '/sensors' %}<div class="nav-sep"></div>{% endif %}
+            {% if href == '/settings' %}
+            <div class="nav-sep"></div>
+            <button class="nav nav-btn{% if sensors_menu_open %} active{% endif %}" id="sensorsBtn" type="button" aria-expanded="{{ 'true' if sensors_menu_open else 'false' }}" aria-controls="sensorsOpts"><span class="ico">{{ ico('sensors') }}</span>{{ t('nav.sensors') }}</button>
+            <div class="theme-opts" id="sensorsOpts"{% if not sensors_menu_open %} hidden{% endif %}>
+                <a class="theme-opt{% if path == '/sensors' %} active{% endif %}" href="/sensors">{{ t('nav.sensors') }}</a>
+                <a class="theme-opt{% if path == '/sensors/links' %} active{% endif %}" href="/sensors/links">{{ t('nav.sensors_links') }}</a>
+                <a class="theme-opt{% if path == '/sensors/manual' %} active{% endif %}" href="/sensors/manual">{{ t('nav.sensors_manual') }}</a>
+            </div>
+            {% endif %}
             <a class="nav{% if path == href %} active{% endif %}" href="{{ href }}"><span class="ico">{{ ico(icon) }}</span>{{ label }}</a>
             {% endfor %}
             <button class="nav nav-btn" id="themeBtn" type="button" aria-expanded="false" aria-controls="themeOpts"><span class="ico">{{ ico('theme') }}</span>{{ t('nav.theme') }}<span class="nav-val" id="themeCur">{{ t('theme.auto') }}</span></button>
@@ -176,6 +184,12 @@
         }
         opts.forEach(function (o) {
             o.addEventListener('click', function () { setTheme(o.dataset.themeSet); });
+        });
+        document.getElementById('sensorsBtn').addEventListener('click', function () {
+            var box = document.getElementById('sensorsOpts');
+            var open = box.hasAttribute('hidden');
+            if (open) box.removeAttribute('hidden'); else box.setAttribute('hidden', '');
+            this.setAttribute('aria-expanded', open ? 'true' : 'false');
         });
         document.getElementById('themeBtn').addEventListener('click', function () {
             var box = document.getElementById('themeOpts');

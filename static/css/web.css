@@ -337,14 +337,15 @@ body.menu-open .drawer{display:block}
 .nav .ico{width:2.125rem;height:2.125rem;border-radius:.625rem;background:var(--inner);color:var(--accent-soft);
   display:flex;align-items:center;justify-content:center}
 .nav .ico .i{width:1.125rem;height:1.125rem}
-.nav.active{background:var(--accent)}
+.nav.active{background:var(--accent);color:#fff}
 .nav.active .ico{background:rgba(255,255,255,.2);color:#fff}
+.nav.active .nav-val{color:rgba(255,255,255,.85)}
 .nav-btn{width:100%;border:0;background:none;font:inherit;text-align:left;cursor:pointer}
 .nav-val{margin-left:auto;font-size:.8125rem;color:var(--label)}
 .theme-opts{display:flex;flex-direction:column;gap:.125rem;margin-left:2.875rem}
 .theme-opts[hidden]{display:none}
-.theme-opt{border:0;background:none;color:var(--text);font:inherit;font-size:.9375rem;text-align:left;
-  padding:.4375rem .625rem;border-radius:.75rem;cursor:pointer}
+.theme-opt{display:block;border:0;background:none;color:var(--text);font:inherit;font-size:.9375rem;text-align:left;
+  text-decoration:none;padding:.4375rem .625rem;border-radius:.75rem;cursor:pointer}
 .theme-opt.active{background:var(--inner);color:var(--accent-soft);font-weight:500}
 .nav-sep{border-top:.5px solid var(--line);margin:.375rem 0}
 

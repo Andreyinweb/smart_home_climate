@@ -1,0 +1,207 @@
+{# templates/web/sensor_links.html #}
+{% extends base_template %}
+
+{% block title %}{{ t('sensors.links_title') }}{% endblock %}
+
+{% block content %}
+
+<section class="page-head">
+    <h1>{{ t('sensors.links_title') }}</h1>
+</section>
+
+{% if links_error_message %}
+<section class="errors">
+    <div class="error-item">{{ links_error_message }}</div>
+</section>
+{% endif %}
+
+{% if cal_notice_message %}
+<div class="notice-item">{{ cal_notice_message }}</div>
+{% endif %}
+
+{% if saved_sensors|length >= 2 %}
+<section class="card stack">
+    <div class="card-head">
+        <p class="label">{{ t('sensors.links_desc') }}</p>
+        {% if sensor_links %}
+        <form action="/api/sensors/links/calibrate" method="post">
+            <button type="submit" class="btn btn-ghost btn-sm">{{ t('sensors.calibrate_btn') }}</button>
+        </form>
+        {% endif %}
+    </div>
+</section>
+
+<form class="stack" action="/api/sensors/links/save" method="post" id="sensorLinksForm">
+    <div class="stack" id="linksList">
+        {% for lk in sensor_links %}
+        {% set lidx = loop.index0 %}
+        <section class="card stack link-card">
+            <input type="hidden" name="link_row_index" value="{{ lidx }}">
+            <input type="hidden" name="l_{{ lidx }}_id" value="{{ lk.id }}">
+
+            <div class="card-head">
+                <div class="card-title">{{ t('sensors.link_card', id=lk.id) }}</div>
+                <button type="button" class="btn-del js-remove-link" title="{{ t('sensors.link_remove') }}" aria-label="{{ t('sensors.link_remove') }}">×</button>
+            </div>
+
+            {% if lk.auto_calibrated_at %}
+            <div class="cal-meta">
+                <span class="cal-pill ok">{{ t('sensors.cal_badge', pairs=lk.calibration_pairs|default(0), ts=lk.auto_calibrated_at) }}</span>
+            </div>
+            {% endif %}
+
+            <div class="fields">
+                <div class="field">
+                    <label class="label" for="l_{{ lidx }}_target_sensor_id">{{ t('sensors.link_target') }}</label>
+                    <select id="l_{{ lidx }}_target_sensor_id" name="l_{{ lidx }}_target_sensor_id" class="inp">
+                        {% for srv in saved_sensors %}
+                        <option value="{{ srv.id }}" {% if srv.id == lk.target_sensor_id %}selected{% endif %}>#{{ srv.id }} · {{ srv.name }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="field">
+                    <label class="label" for="l_{{ lidx }}_source_sensor_id">{{ t('sensors.link_source') }}</label>
+                    <select id="l_{{ lidx }}_source_sensor_id" name="l_{{ lidx }}_source_sensor_id" class="inp">
+                        {% for srv in saved_sensors %}
+                        <option value="{{ srv.id }}" {% if srv.id == lk.source_sensor_id %}selected{% endif %}>#{{ srv.id }} · {{ srv.name }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="field">
+                    <label class="label" for="l_{{ lidx }}_link_type">{{ t('sensors.link_type') }}</label>
+                    <select id="l_{{ lidx }}_link_type" name="l_{{ lidx }}_link_type" class="inp">
+                        {% for ltype in link_types %}
+                        <option value="{{ ltype }}" {% if lk.link_type == ltype %}selected{% endif %}>{{ t('sensors.link_type_' ~ ltype) }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="field">
+                    <label class="label" for="l_{{ lidx }}_priority">{{ t('sensors.link_priority') }}</label>
+                    <input type="number" min="1" id="l_{{ lidx }}_priority" name="l_{{ lidx }}_priority" class="inp" value="{{ lk.priority }}" required>
+                </div>
+                <div class="field">
+                    <label class="label" for="l_{{ lidx }}_temp_offset">{{ t('sensors.link_temp_offset') }}</label>
+                    <input type="number" step="0.01" id="l_{{ lidx }}_temp_offset" name="l_{{ lidx }}_temp_offset" class="inp" value="{{ lk.temp_offset }}" required>
+                </div>
+                <div class="field">
+                    <label class="label" for="l_{{ lidx }}_temp_gradient_per_m">{{ t('sensors.link_temp_gradient') }}</label>
+                    <input type="number" step="0.01" id="l_{{ lidx }}_temp_gradient_per_m" name="l_{{ lidx }}_temp_gradient_per_m" class="inp" value="{{ lk.temp_gradient_per_m }}" required>
+                </div>
+                <div class="field wide">
+                    <label class="label" for="l_{{ lidx }}_ah_ratio">{{ t('sensors.link_ah_ratio') }}</label>
+                    <input type="number" step="0.001" min="0.01" id="l_{{ lidx }}_ah_ratio" name="l_{{ lidx }}_ah_ratio" class="inp" value="{{ lk.ah_ratio }}" required>
+                </div>
+            </div>
+        </section>
+        {% endfor %}
+    </div>
+
+    {% if not sensor_links %}
+    <section class="card" id="linksEmptyNote">
+        <div class="label">{{ t('sensors.links_empty') }}</div>
+    </section>
+    {% endif %}
+
+    <button type="button" class="btn-add" id="addLinkBtn">{{ t('sensors.link_add_btn') }}</button>
+    <button type="submit" class="btn btn-start">{{ t('sensors.link_save_btn') }}</button>
+</form>
+
+<template id="linkCardTpl">
+    <section class="card stack link-card">
+        <input type="hidden" name="link_row_index" value="__LIDX__">
+        <input type="hidden" name="l___LIDX___id" value="">
+
+        <div class="card-head">
+            <div class="card-title">{{ t('sensors.link_new_card') }}</div>
+            <button type="button" class="btn-del js-remove-link" title="{{ t('sensors.link_remove') }}" aria-label="{{ t('sensors.link_remove') }}">×</button>
+        </div>
+
+        <div class="fields">
+            <div class="field">
+                <label class="label" for="l___LIDX___target_sensor_id">{{ t('sensors.link_target') }}</label>
+                <select id="l___LIDX___target_sensor_id" name="l___LIDX___target_sensor_id" class="inp">
+                    {% for srv in saved_sensors %}
+                    <option value="{{ srv.id }}" {% if loop.index == 2 %}selected{% endif %}>#{{ srv.id }} · {{ srv.name }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="field">
+                <label class="label" for="l___LIDX___source_sensor_id">{{ t('sensors.link_source') }}</label>
+                <select id="l___LIDX___source_sensor_id" name="l___LIDX___source_sensor_id" class="inp">
+                    {% for srv in saved_sensors %}
+                    <option value="{{ srv.id }}">#{{ srv.id }} · {{ srv.name }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="field">
+                <label class="label" for="l___LIDX___link_type">{{ t('sensors.link_type') }}</label>
+                <select id="l___LIDX___link_type" name="l___LIDX___link_type" class="inp">
+                    {% for ltype in link_types %}
+                    <option value="{{ ltype }}">{{ t('sensors.link_type_' ~ ltype) }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="field">
+                <label class="label" for="l___LIDX___priority">{{ t('sensors.link_priority') }}</label>
+                <input type="number" min="1" id="l___LIDX___priority" name="l___LIDX___priority" class="inp" value="1" required>
+            </div>
+            <div class="field">
+                <label class="label" for="l___LIDX___temp_offset">{{ t('sensors.link_temp_offset') }}</label>
+                <input type="number" step="0.01" id="l___LIDX___temp_offset" name="l___LIDX___temp_offset" class="inp" value="0.0" required>
+            </div>
+            <div class="field">
+                <label class="label" for="l___LIDX___temp_gradient_per_m">{{ t('sensors.link_temp_gradient') }}</label>
+                <input type="number" step="0.01" id="l___LIDX___temp_gradient_per_m" name="l___LIDX___temp_gradient_per_m" class="inp" value="0.0" required>
+            </div>
+            <div class="field wide">
+                <label class="label" for="l___LIDX___ah_ratio">{{ t('sensors.link_ah_ratio') }}</label>
+                <input type="number" step="0.001" min="0.01" id="l___LIDX___ah_ratio" name="l___LIDX___ah_ratio" class="inp" value="1.0" required>
+            </div>
+        </div>
+    </section>
+</template>
+{% else %}
+<section class="card">
+    <div class="label">{{ t('sensors.links_empty') }}</div>
+</section>
+{% endif %}
+
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+    var linksList = document.getElementById('linksList');
+    var linkTpl = document.getElementById('linkCardTpl');
+    var addLinkBtn = document.getElementById('addLinkBtn');
+    var nextLinkIdx = Number("{{ sensor_links|length|default(0) }}") || 0;
+
+    function bindLinkCard(root) {
+        if (!root) return;
+        root.querySelectorAll('.js-remove-link').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                var card = btn.closest('.link-card');
+                if (card) card.remove();
+            });
+        });
+    }
+
+    bindLinkCard(document);
+
+    if (addLinkBtn && linkTpl && linksList) {
+        addLinkBtn.addEventListener('click', function () {
+            var emptyNote = document.getElementById('linksEmptyNote');
+            if (emptyNote) emptyNote.hidden = true;
+            var html = linkTpl.innerHTML.replace(/__LIDX__/g, String(nextLinkIdx++));
+            var wrap = document.createElement('div');
+            wrap.innerHTML = html.trim();
+            var card = wrap.firstElementChild;
+            if (card) {
+                linksList.appendChild(card);
+                bindLinkCard(card);
+            }
+        });
+    }
+})();
+</script>
+{% endblock %}

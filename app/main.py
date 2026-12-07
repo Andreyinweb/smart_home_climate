@@ -25,6 +25,8 @@ from app.routers import (
     graphs_router,
     heating_router,
     programmer_router,
+    sensor_links_router,
+    sensor_manual_router,
     sensors_router,
     settings_router,
     ventilation_router,
@@ -372,6 +374,8 @@ app.include_router(gas_router.router)
 app.include_router(graphs_router.router)
 app.include_router(settings_router.router)
 app.include_router(sensors_router.router)
+app.include_router(sensor_links_router.router)
+app.include_router(sensor_manual_router.router)
 app.include_router(heating_router.router)
 app.include_router(programmer_router.router)
 

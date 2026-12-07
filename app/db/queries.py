@@ -58,21 +58,13 @@ BRANCH_HISTORY_INTERVAL = (
     "FROM heating_branch_history WHERE id > ? AND id <= ? ORDER BY id ASC;"
 )
 
-# Manual thermometer/hygrometer readings with sensor info (latest first).
-RECENT_MANUAL_READINGS = (
-    "SELECT m.*, s.name AS sensor_name, s.room AS sensor_room "
-    "FROM manual_sensor_readings AS m "
-    "LEFT JOIN name_sensor AS s ON s.id = m.sensor_id "
-    "ORDER BY m.id DESC LIMIT ?;"
-)
-
-# Manual thermometer/hygrometer readings for a specific date YYYY-MM-DD (latest first).
+# Manual thermometer/hygrometer cycle markers joined with table_sensor_data for a date YYYY-MM-DD.
 MANUAL_READINGS_BY_DATE = (
-    "SELECT m.*, s.name AS sensor_name, s.room AS sensor_room "
+    "SELECT m.id AS cycle_id, m.sensor_ids, d.* "
     "FROM manual_sensor_readings AS m "
-    "LEFT JOIN name_sensor AS s ON s.id = m.sensor_id "
-    "WHERE m.timestamp LIKE ? "
-    "ORDER BY m.timestamp DESC, m.id DESC;"
+    "INNER JOIN table_sensor_data AS d ON d.id = m.id "
+    "WHERE d.timestamp LIKE ? "
+    "ORDER BY d.timestamp DESC, m.id DESC;"
 )
 
 

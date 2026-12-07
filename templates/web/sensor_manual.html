@@ -1,0 +1,185 @@
+{# templates/web/sensor_manual.html #}
+{% extends base_template %}
+
+{% block title %}{{ t('sensors.manual_title') }}{% endblock %}
+
+{% block content %}
+
+<!-- MANUAL NON-BLE THERMOMETER / HYGROMETER READINGS -->
+<section class="page-head" id="manualSection">
+    <h1>{{ t('sensors.manual_title') }}</h1>
+</section>
+
+{% if manual_error_message %}
+<section class="errors">
+    <div class="error-item">{{ manual_error_message }}</div>
+</section>
+{% endif %}
+
+{% if manual_notice_message %}
+<div class="notice-item">{{ manual_notice_message }}</div>
+{% endif %}
+
+<section class="card stack">
+    <p class="label">{{ t('sensors.manual_desc') }}</p>
+    {% if virtual_indoor_sensors %}
+    <form class="stack" action="/api/sensors/manual-reading" method="post">
+        <div class="fields">
+            <div class="field wide">
+                <label class="label" for="mr_sensor_id">{{ t('sensors.manual_sensor') }}</label>
+                <select id="mr_sensor_id" name="sensor_id" class="inp" required>
+                    {% for vs in virtual_indoor_sensors %}
+                    <option value="{{ vs.id }}">#{{ vs.id }} · {{ vs.name }}{% if vs.room %} ({{ vs.room }}){% endif %}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="field">
+                <label class="label" for="mr_temp">{{ t('sensors.manual_temp') }}</label>
+                <input type="number" step="0.1" id="mr_temp" name="temp" class="inp" required>
+            </div>
+            <div class="field">
+                <label class="label" for="mr_humi">{{ t('sensors.manual_humi') }}</label>
+                <input type="number" step="0.1" min="0" max="100" id="mr_humi" name="humi" class="inp" placeholder="{{ t('common.optional') }}">
+            </div>
+            <div class="field wide">
+                <label class="label" for="mr_timestamp">{{ t('sensors.manual_timestamp') }}</label>
+                <input type="text" id="mr_timestamp" name="timestamp" class="inp" placeholder="YYYY-MM-DD HH:MM:SS">
+            </div>
+        </div>
+        <button type="submit" class="btn btn-start">{{ t('sensors.manual_btn') }}</button>
+    </form>
+    {% else %}
+    <div class="label">{{ t('sensors.manual_no_virtual') }}</div>
+    {% endif %}
+
+    <div class="sep" id="manualListSection"></div>
+    <form class="manual-date-bar" action="/sensors/manual#manualListSection" method="get" id="manualDateForm">
+        <label class="label" for="manual_date_filter">{{ t('sensors.manual_date_label') }}</label>
+        <input type="date" id="manual_date_filter" name="manual_date" class="inp" value="{{ manual_date }}">
+        <button type="submit" class="btn btn-ghost btn-sm">{{ t('sensors.manual_date_show') }}</button>
+    </form>
+
+    {% if manual_readings %}
+    <div class="stack">
+        {% for mr in manual_readings %}
+        <div class="branch-row manual-row">
+            <div class="manual-row-head">
+                <div class="manual-row-title">#{{ mr.sensor_id }} · {{ mr.sensor_name or '' }}</div>
+                <span class="label">#{{ mr.cycle_id }} · {{ mr.timestamp }} · {{ mr.system_state }}</span>
+            </div>
+            <div class="manual-row-actions">
+                <form class="manual-edit" action="/api/sensors/manual-reading/{{ mr.cycle_id }}/{{ mr.sensor_id }}/update" method="post">
+                    <input type="hidden" name="manual_date" value="{{ manual_date }}">
+                    <input type="number" step="0.1" name="temp" class="inp mr-num" value="{% if mr.temp is not none %}{{ '%.1f'|format(mr.temp) }}{% endif %}" required aria-label="{{ t('unit.temp_c') }}">
+                    <input type="number" step="0.1" min="0" max="100" name="humi" class="inp mr-num" value="{% if mr.humi is not none %}{{ '%.1f'|format(mr.humi) }}{% endif %}" placeholder="%" aria-label="{{ t('unit.rh_pct') }}">
+                    <button type="submit" class="btn btn-ghost btn-sm">{{ t('heat.branch_save') }}</button>
+                </form>
+                <form action="/api/sensors/manual-reading/{{ mr.cycle_id }}/{{ mr.sensor_id }}/delete" method="post">
+                    <input type="hidden" name="manual_date" value="{{ manual_date }}">
+                    <button type="submit" class="btn-del" title="{{ t('sensors.manual_delete') }}" aria-label="{{ t('sensors.manual_delete') }}">×</button>
+                </form>
+            </div>
+        </div>
+        {% endfor %}
+    </div>
+    {% else %}
+    <div class="label">{{ t('sensors.manual_empty_date') }}</div>
+    {% endif %}
+</section>
+
+<!-- PHYSICAL TO VIRTUAL SENSOR TRANSFER WIZARD -->
+<section class="page-head" id="transferSection">
+    <h1>{{ t('sensors.transfer_title') }}</h1>
+</section>
+
+{% if transfer_error_message %}
+<section class="errors">
+    <div class="error-item">{{ transfer_error_message }}</div>
+</section>
+{% endif %}
+
+{% if transfer_notice_message %}
+<div class="notice-item">{{ transfer_notice_message }}</div>
+{% endif %}
+
+<section class="card stack">
+    <p class="label">{{ t('sensors.transfer_desc') }}</p>
+    {% if physical_indoor_sensors %}
+    <form class="stack" action="/api/sensors/transfer" method="post">
+        <div class="fields">
+            <div class="field wide">
+                <label class="label" for="tr_old_sensor">{{ t('sensors.transfer_old_sensor') }}</label>
+                <select id="tr_old_sensor" name="old_sensor_id" class="inp" required>
+                    {% for ps in physical_indoor_sensors %}
+                    <option value="{{ ps.id }}">#{{ ps.id }} · {{ ps.name }}{% if ps.room %} ({{ ps.room }}){% endif %} — {{ ps.mac }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="field">
+                <label class="label" for="tr_new_name">{{ t('sensors.transfer_new_name') }}</label>
+                <input type="text" id="tr_new_name" name="new_name" class="inp" placeholder="{{ t('sensors.name_placeholder') }}" required>
+            </div>
+            <div class="field">
+                <label class="label" for="tr_new_room">{{ t('sensors.transfer_new_room') }}</label>
+                <input type="text" id="tr_new_room" name="new_room" class="inp" placeholder="{{ t('sensors.room') }}">
+            </div>
+            <div class="field">
+                <label class="label" for="tr_new_mac">{{ t('sensors.transfer_new_mac') }}</label>
+                <input type="text" id="tr_new_mac" name="new_mac" class="inp" placeholder="AA:BB:CC:DD:EE:FF" required>
+            </div>
+            <div class="field">
+                <label class="label" for="tr_new_height">{{ t('sensors.transfer_new_height') }}</label>
+                <input type="number" step="0.1" id="tr_new_height" name="new_height" class="inp" value="0.0" required>
+            </div>
+            <div class="field">
+                <label class="label" for="tr_new_role">{{ t('sensors.transfer_new_role') }}</label>
+                <select id="tr_new_role" name="new_role" class="inp">
+                    {% for role_opt in roles %}
+                    <option value="{{ role_opt }}">{{ t('role.' ~ role_opt) }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="field">
+                <label class="label" for="tr_new_branch">{{ t('sensors.transfer_new_branch') }}</label>
+                <select id="tr_new_branch" name="new_branch" class="inp">
+                    <option value="0">{{ t('sensors.branch_none') }}</option>
+                    {% for br in branches|default([]) %}
+                    <option value="{{ br.id }}">#{{ br.id }} · {{ br.name }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+        </div>
+
+        <label class="check-field" for="tr_link_virtual">
+            <input type="hidden" name="link_as_virtual" value="0">
+            <input type="checkbox" id="tr_link_virtual" name="link_as_virtual" value="1" checked>
+            <span>{{ t('sensors.transfer_link_virtual') }}</span>
+        </label>
+        <label class="check-field" for="tr_update_heating">
+            <input type="hidden" name="update_heating_pointers" value="0">
+            <input type="checkbox" id="tr_update_heating" name="update_heating_pointers" value="1" checked>
+            <span>{{ t('sensors.transfer_update_heating') }}</span>
+        </label>
+
+        <button type="submit" class="btn btn-start">{{ t('sensors.transfer_btn') }}</button>
+    </form>
+    {% else %}
+    <div class="label">{{ t('sensors.err_transfer_no_physical') }}</div>
+    {% endif %}
+</section>
+
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+    var manualDateInput = document.getElementById('manual_date_filter');
+    var manualDateForm = document.getElementById('manualDateForm');
+    if (manualDateInput && manualDateForm) {
+        manualDateInput.addEventListener('change', function () {
+            manualDateForm.submit();
+        });
+    }
+})();
+</script>
+{% endblock %}

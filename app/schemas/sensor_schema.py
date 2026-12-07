@@ -2,7 +2,7 @@
 
 import re
 from enum import Enum
-from typing import Optional
+from typing import Optional, List
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -124,15 +124,6 @@ class ManualSensorReadingInput(BaseModel):
     temp: float = Field(ge=-60.0, le=80.0)
     humi: Optional[float] = Field(default=None, ge=0.0, le=100.0)
     timestamp: Optional[str] = None
-    notes: Optional[str] = Field(default=None, max_length=250)
-
-    @field_validator("notes", mode="before")
-    @classmethod
-    def clean_notes(cls, value: object) -> Optional[str]:
-        if value is None:
-            return None
-        text = str(value).strip()
-        return text or None
 
 
 class ManualSensorReadingUpdateInput(BaseModel):
@@ -143,21 +134,12 @@ class ManualSensorReadingUpdateInput(BaseModel):
 
 
 class ManualSensorReadingRecord(BaseModel):
-    """Row schema for manual_sensor_readings."""
+    """Row schema for manual_sensor_readings (1-to-1 with table_sensor_data.id)."""
 
     model_config = ConfigDict(from_attributes=True)
 
     id: int = Field(ge=1)
-    sensor_id: int = Field(ge=1)
-    timestamp: str
-    cycle_id: Optional[int] = None
-    temp: float
-    humi: Optional[float] = None
-    a_humi: Optional[float] = None
-    system_state: str = "rest"
-    applied_calibration: bool = False
-    notes: Optional[str] = None
-    created_at: str
+    sensor_ids: List[int] = Field(default_factory=list)
 
 
 class SensorTransferRequest(BaseModel):

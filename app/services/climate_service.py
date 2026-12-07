@@ -8,6 +8,7 @@ statistics persistence in period_link_stats, and in-memory cycle climate cache.
 
 import asyncio
 from bisect import bisect_right
+import json
 import logging
 import math
 import sqlite3
@@ -17,7 +18,7 @@ from datetime import datetime
 from typing import Any, Dict, Generator, List, NamedTuple, Optional, Set, Tuple
 
 from app.core.languages import t
-from app.db import crud
+from app.db import crud, queries
 from app.db.connection import get_db_connection
 from app.services.branch_service import (
     get_active_branch_ids_sync,
@@ -1222,20 +1223,109 @@ def transfer_physical_sensor_sync(
 # --- Manual Non-BLE Thermometer & Hygrometer Readings ---
 
 
+def _parse_manual_sensor_ids(raw: Any) -> List[int]:
+    """Parse JSON sensor_ids array from manual_sensor_readings row into ordered unique ints >= 2."""
+    if raw is None:
+        return []
+    parsed: Any = raw
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return []
+        try:
+            parsed = json.loads(text)
+        except (ValueError, TypeError):
+            return []
+    if not isinstance(parsed, (list, tuple)):
+        return []
+    result: List[int] = []
+    seen: Set[int] = set()
+    for item in parsed:
+        try:
+            sid = int(item)
+        except (TypeError, ValueError):
+            continue
+        if sid >= 2 and sid not in seen:
+            seen.add(sid)
+            result.append(sid)
+    return result
+
+
 def _has_manual_reading_at_cycle(
     c: sqlite3.Connection, sensor_id: int, cycle_id: int
 ) -> bool:
-    """Return True if manual_sensor_readings has a record for (sensor_id, cycle_id)."""
+    """Return True if manual_sensor_readings marks sensor_id as manually entered at cycle_id."""
     try:
         rows = crud.query_sync(
-            "SELECT id FROM manual_sensor_readings "
-            "WHERE sensor_id = ? AND cycle_id = ? LIMIT 1;",
-            (int(sensor_id), int(cycle_id)),
+            "SELECT sensor_ids FROM manual_sensor_readings WHERE id = ? LIMIT 1;",
+            (int(cycle_id),),
             conn=c,
         )
-        return bool(rows)
+        if not rows:
+            return False
+        return int(sensor_id) in _parse_manual_sensor_ids(rows[0].get("sensor_ids"))
     except sqlite3.OperationalError:
         return False
+
+
+def _add_manual_sensor_to_cycle(
+    c: sqlite3.Connection, cycle_id: int, sensor_id: int
+) -> None:
+    """Attach sensor_id to manual_sensor_readings(id=cycle_id), creating the row if needed."""
+    cid = int(cycle_id)
+    sid = int(sensor_id)
+    rows = crud.query_sync(
+        "SELECT sensor_ids FROM manual_sensor_readings WHERE id = ? LIMIT 1;",
+        (cid,),
+        conn=c,
+    )
+    if rows:
+        sids = _parse_manual_sensor_ids(rows[0].get("sensor_ids"))
+        if sid not in sids:
+            sids.append(sid)
+            crud.query_sync(
+                "UPDATE manual_sensor_readings SET sensor_ids = ? WHERE id = ?;",
+                (json.dumps(sids), cid),
+                conn=c,
+            )
+    else:
+        crud.query_sync(
+            "INSERT INTO manual_sensor_readings (id, sensor_ids) VALUES (?, ?);",
+            (cid, json.dumps([sid])),
+            conn=c,
+        )
+
+
+def _remove_manual_sensor_from_cycle(
+    c: sqlite3.Connection, cycle_id: int, sensor_id: int
+) -> bool:
+    """Detach sensor_id from manual_sensor_readings(id=cycle_id); deletes row if empty."""
+    cid = int(cycle_id)
+    sid = int(sensor_id)
+    rows = crud.query_sync(
+        "SELECT sensor_ids FROM manual_sensor_readings WHERE id = ? LIMIT 1;",
+        (cid,),
+        conn=c,
+    )
+    if not rows:
+        return False
+    sids = _parse_manual_sensor_ids(rows[0].get("sensor_ids"))
+    if sid not in sids:
+        return False
+    remaining = [x for x in sids if x != sid]
+    if remaining:
+        crud.query_sync(
+            "UPDATE manual_sensor_readings SET sensor_ids = ? WHERE id = ?;",
+            (json.dumps(remaining), cid),
+            conn=c,
+        )
+    else:
+        crud.query_sync(
+            "DELETE FROM manual_sensor_readings WHERE id = ?;",
+            (cid,),
+            conn=c,
+        )
+    return True
 
 
 def _apply_manual_values_to_cycle_row(
@@ -1563,22 +1653,65 @@ def _recompute_links_after_manual_delete(
         crud.update_sync("sensor_links", [patch], pk_col="id", conn=c)
 
 
+def list_manual_readings_for_date_sync(
+    date_str: str,
+    conn: Optional[sqlite3.Connection] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Load manual readings for YYYY-MM-DD by joining manual_sensor_readings (id + sensor_ids)
+    with table_sensor_data on id and unpacking per-sensor values.
+    """
+    with _connection(conn) as c:
+        try:
+            rows = crud.query_sync(
+                queries.MANUAL_READINGS_BY_DATE, (f"{date_str}%",), conn=c
+            )
+        except sqlite3.Error:
+            return []
+
+        if not rows:
+            return []
+
+        sensors = crud.get_sync("name_sensor", start=1, order_col="id", conn=c)
+        sensor_by_id = {int(s["id"]): dict(s) for s in sensors}
+        periods = _load_periods(c)
+
+        result: List[Dict[str, Any]] = []
+        for row in rows:
+            cid = int(row["cycle_id"])
+            state, _, _ = _state_at(cid, periods)
+            for sid in _parse_manual_sensor_ids(row.get("sensor_ids")):
+                s_info = sensor_by_id.get(sid, {})
+                result.append(
+                    {
+                        "cycle_id": cid,
+                        "sensor_id": sid,
+                        "sensor_name": s_info.get("name") or "",
+                        "sensor_room": s_info.get("room") or "",
+                        "timestamp": row.get("timestamp"),
+                        "temp": row.get(f"temp_{sid}"),
+                        "humi": row.get(f"humi_{sid}"),
+                        "a_humi": row.get(f"a_humi_{sid}"),
+                        "system_state": state,
+                    }
+                )
+        return result
+
+
 def record_manual_reading_sync(
     *,
     sensor_id: int,
     temp: float,
     humi: Optional[float] = None,
     timestamp: Optional[str] = None,
-    notes: Optional[str] = None,
     conn: Optional[sqlite3.Connection] = None,
 ) -> Dict[str, Any]:
     """
     Record an authoritative manual reading from a non-BLE thermometer/hygrometer for a virtual sensor.
 
-    Persists the entry in manual_sensor_readings, writes the measured values into table_sensor_data
-    with sensor_or_calc_<id>=1, recalculates any dependent virtual sensors in that cycle (never
-    touching physical sensors), and updates matching sensor_links directly (without smoothing)
-    when the cycle system_state is 'rest'.
+    Writes measured values into table_sensor_data with sensor_or_calc_<id>=1, marks sensor_id
+    in manual_sensor_readings under that cycle's id, recalculates dependent virtual sensors
+    (never touching physical sensors), and directly calibrates matching sensor_links in 'rest'.
     """
     with _connection(conn) as c:
         if sensor_id < 2:
@@ -1607,54 +1740,33 @@ def record_manual_reading_sync(
             latest_rows = crud.get_sync("table_sensor_data", limit=1, conn=c)
             cycle_row = dict(latest_rows[0]) if latest_rows else None
 
-        cycle_id = int(cycle_row["id"]) if cycle_row and cycle_row.get("id") else None
-        record_ts = clean_ts or (
-            str(cycle_row["timestamp"]) if cycle_row and cycle_row.get("timestamp") else now_str
-        )
+        if cycle_row is None or not cycle_row.get("id"):
+            raise ValueError(t("sensors.err_manual_no_cycle"))
+
+        cycle_id = int(cycle_row["id"])
+        record_ts = str(cycle_row.get("timestamp") or now_str)
 
         periods = _load_periods(c)
-        if cycle_id is not None:
-            system_state, _, _ = _state_at(cycle_id, periods)
-        else:
-            system_state = STATE_REST
+        system_state, _, _ = _state_at(cycle_id, periods)
+
+        updated_cycle = _apply_manual_values_to_cycle_row(
+            c, cycle_row, sensor_id, temp_val, humi_val
+        )
+        _add_manual_sensor_to_cycle(c, cycle_id, sensor_id)
 
         applied_calibration = False
-        if cycle_row is not None and cycle_id is not None:
-            updated_cycle = _apply_manual_values_to_cycle_row(
-                c, cycle_row, sensor_id, temp_val, humi_val
-            )
-            if system_state == STATE_REST:
-                applied_calibration = _apply_direct_manual_calibration(
-                    c,
-                    sensor_id,
-                    updated_cycle,
-                    temp_val,
-                    a_humi_val,
-                    now_str,
-                    increment_pairs=True,
-                )
-            _propagate_virtual_recalculation(
-                c, cycle_id, seed_sensor_id=sensor_id, recalculate_seed=False
-            )
-
-        clean_notes = str(notes).strip() if notes and str(notes).strip() else None
-        crud.query_sync(
-            "INSERT INTO manual_sensor_readings "
-            "(sensor_id, timestamp, cycle_id, temp, humi, a_humi, system_state, applied_calibration, notes, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);",
-            (
+        if system_state == STATE_REST:
+            applied_calibration = _apply_direct_manual_calibration(
+                c,
                 sensor_id,
-                record_ts,
-                cycle_id,
+                updated_cycle,
                 temp_val,
-                humi_val,
                 a_humi_val,
-                system_state,
-                1 if applied_calibration else 0,
-                clean_notes,
                 now_str,
-            ),
-            conn=c,
+                increment_pairs=True,
+            )
+        _propagate_virtual_recalculation(
+            c, cycle_id, seed_sensor_id=sensor_id, recalculate_seed=False
         )
 
         invalidate_climate_cache()
@@ -1673,8 +1785,8 @@ def record_manual_reading_sync(
         )
         return {
             "sensor_id": sensor_id,
-            "timestamp": record_ts,
             "cycle_id": cycle_id,
+            "timestamp": record_ts,
             "temp": temp_val,
             "humi": humi_val,
             "a_humi": a_humi_val,
@@ -1685,87 +1797,68 @@ def record_manual_reading_sync(
 
 def update_manual_reading_sync(
     *,
-    reading_id: int,
+    cycle_id: int,
+    sensor_id: int,
     temp: float,
     humi: Optional[float] = None,
     conn: Optional[sqlite3.Connection] = None,
 ) -> Dict[str, Any]:
     """
-    Edit temperature and optional humidity of an existing manual reading,
-    updating manual_sensor_readings, table_sensor_data (sensor_or_calc=1),
-    downstream virtual sensors in that cycle, and direct resting link offsets.
+    Edit temperature and optional humidity of an existing manual reading keyed by (cycle_id, sensor_id),
+    updating table_sensor_data (sensor_or_calc=1), downstream virtual sensors, and direct resting link offsets.
     """
     with _connection(conn) as c:
-        existing_rows = crud.get_sync(
-            "manual_sensor_readings", pk=int(reading_id), pk_col="id", conn=c
-        )
-        if not existing_rows:
-            raise ValueError(t("sensors.err_manual_not_found", id=reading_id))
+        cid = int(cycle_id)
+        sid = int(sensor_id)
+        if not _has_manual_reading_at_cycle(c, sid, cid):
+            raise ValueError(t("sensors.err_manual_not_found", id=f"{cid}/{sid}"))
 
-        rec = dict(existing_rows[0])
-        sensor_id = int(rec["sensor_id"])
-        s_rows = crud.get_sync("name_sensor", pk=sensor_id, pk_col="id", conn=c)
-        if not s_rows or bool(s_rows[0].get("is_real", 1)):
+        s_rows = crud.get_sync("name_sensor", pk=sid, pk_col="id", conn=c)
+        if not s_rows or bool(s_rows[0].get("is_real", 1)) or sid < 2:
             raise ValueError(t("sensors.err_manual_not_virtual"))
 
+        c_rows = crud.get_sync("table_sensor_data", pk=cid, conn=c)
+        if not c_rows:
+            raise ValueError(t("sensors.err_manual_not_found", id=f"{cid}/{sid}"))
+
+        cycle_row = dict(c_rows[0])
         temp_val = round(float(temp), 2)
         humi_val = round(float(humi), 2) if humi is not None else None
         a_humi_val = _abs_humi(temp_val, humi_val) if humi_val is not None else None
         now_str = _now_str()
 
-        cycle_id = int(rec["cycle_id"]) if rec.get("cycle_id") else None
-        system_state = str(rec.get("system_state") or STATE_REST)
-        applied_calibration = bool(rec.get("applied_calibration"))
+        periods = _load_periods(c)
+        system_state, _, _ = _state_at(cid, periods)
 
-        if cycle_id is not None:
-            c_rows = crud.get_sync("table_sensor_data", pk=cycle_id, conn=c)
-            if c_rows:
-                cycle_row = dict(c_rows[0])
-                updated_cycle = _apply_manual_values_to_cycle_row(
-                    c, cycle_row, sensor_id, temp_val, humi_val
-                )
-                if system_state == STATE_REST:
-                    applied_calibration = _apply_direct_manual_calibration(
-                        c,
-                        sensor_id,
-                        updated_cycle,
-                        temp_val,
-                        a_humi_val,
-                        now_str,
-                        increment_pairs=False,
-                    )
-                _propagate_virtual_recalculation(
-                    c, cycle_id, seed_sensor_id=sensor_id, recalculate_seed=False
-                )
-
-        crud.update_sync(
-            "manual_sensor_readings",
-            [
-                {
-                    "id": int(reading_id),
-                    "temp": temp_val,
-                    "humi": humi_val,
-                    "a_humi": a_humi_val,
-                    "applied_calibration": 1 if applied_calibration else 0,
-                }
-            ],
-            pk_col="id",
-            conn=c,
+        updated_cycle = _apply_manual_values_to_cycle_row(
+            c, cycle_row, sid, temp_val, humi_val
+        )
+        if system_state == STATE_REST:
+            _apply_direct_manual_calibration(
+                c,
+                sid,
+                updated_cycle,
+                temp_val,
+                a_humi_val,
+                now_str,
+                increment_pairs=False,
+            )
+        _propagate_virtual_recalculation(
+            c, cid, seed_sensor_id=sid, recalculate_seed=False
         )
 
         invalidate_climate_cache()
         work_log.info(
-            f"Updated manual reading #{reading_id} for sensor #{sensor_id}: T={temp_val}°C.",
+            f"Updated manual reading #{cid} for sensor #{sid}: T={temp_val}°C.",
             extra={
                 "i18n_key": "log.manual_reading_updated",
-                "i18n_params": {"id": reading_id, "sensor_id": sensor_id, "temp": temp_val},
+                "i18n_params": {"id": cid, "sensor_id": sid, "temp": temp_val},
             },
         )
         return {
-            "id": int(reading_id),
-            "sensor_id": sensor_id,
-            "timestamp": rec.get("timestamp"),
-            "cycle_id": cycle_id,
+            "cycle_id": cid,
+            "sensor_id": sid,
+            "timestamp": cycle_row.get("timestamp"),
             "temp": temp_val,
             "humi": humi_val,
         }
@@ -1773,82 +1866,53 @@ def update_manual_reading_sync(
 
 def delete_manual_reading_sync(
     *,
-    reading_id: int,
+    cycle_id: int,
+    sensor_id: int,
     conn: Optional[sqlite3.Connection] = None,
 ) -> Dict[str, Any]:
     """
-    Delete a manual reading from manual_sensor_readings, remove its values from
-    table_sensor_data (if virtual), re-fit links if needed, and recalculate the
-    affected virtual sensor (and dependent virtual sensors) in that cycle if possible.
+    Delete a manual reading marker (cycle_id, sensor_id) from manual_sensor_readings,
+    clear its values in table_sensor_data (if virtual), re-fit links if needed, and
+    recalculate the affected virtual sensor (and dependent virtual sensors) if possible.
     """
     with _connection(conn) as c:
-        existing_rows = crud.get_sync(
-            "manual_sensor_readings", pk=int(reading_id), pk_col="id", conn=c
-        )
-        if not existing_rows:
-            raise ValueError(t("sensors.err_manual_not_found", id=reading_id))
+        cid = int(cycle_id)
+        sid = int(sensor_id)
+        if not _remove_manual_sensor_from_cycle(c, cid, sid):
+            raise ValueError(t("sensors.err_manual_not_found", id=f"{cid}/{sid}"))
 
-        rec = dict(existing_rows[0])
-        sensor_id = int(rec["sensor_id"])
-        cycle_id = int(rec["cycle_id"]) if rec.get("cycle_id") else None
-        applied_calibration = bool(rec.get("applied_calibration"))
+        s_rows = crud.get_sync("name_sensor", pk=sid, pk_col="id", conn=c)
+        is_virtual = bool(s_rows and not bool(s_rows[0].get("is_real", 1)) and sid >= 2)
 
-        s_rows = crud.get_sync("name_sensor", pk=sensor_id, pk_col="id", conn=c)
-        is_virtual = bool(s_rows and not bool(s_rows[0].get("is_real", 1)) and sensor_id >= 2)
+        c_rows = crud.get_sync("table_sensor_data", pk=cid, conn=c)
+        record_ts = str(c_rows[0].get("timestamp")) if c_rows else None
 
-        crud.delete_sync(
-            "manual_sensor_readings", pk=int(reading_id), pk_col="id", conn=c
-        )
+        if c_rows and is_virtual:
+            cycle_row = dict(c_rows[0])
+            periods = _load_periods(c)
+            system_state, _, _ = _state_at(cid, periods)
 
-        if cycle_id is not None and is_virtual:
-            c_rows = crud.get_sync("table_sensor_data", pk=cycle_id, conn=c)
-            if c_rows:
-                cycle_row = dict(c_rows[0])
-                remaining_for_cycle = crud.query_sync(
-                    "SELECT * FROM manual_sensor_readings "
-                    "WHERE sensor_id = ? AND cycle_id = ? ORDER BY id DESC LIMIT 1;",
-                    (sensor_id, cycle_id),
-                    conn=c,
-                )
-                if remaining_for_cycle:
-                    latest_rem = remaining_for_cycle[0]
-                    _apply_manual_values_to_cycle_row(
-                        c,
-                        cycle_row,
-                        sensor_id,
-                        float(latest_rem["temp"]),
-                        float(latest_rem["humi"])
-                        if latest_rem.get("humi") is not None
-                        else None,
-                    )
-                    if applied_calibration:
-                        _recompute_links_after_manual_delete(c, sensor_id)
-                    _propagate_virtual_recalculation(
-                        c, cycle_id, seed_sensor_id=sensor_id, recalculate_seed=False
-                    )
-                else:
-                    _clear_virtual_sensor_in_cycle_row(c, cycle_row, sensor_id)
-                    if applied_calibration:
-                        _recompute_links_after_manual_delete(c, sensor_id)
-                    _propagate_virtual_recalculation(
-                        c, cycle_id, seed_sensor_id=sensor_id, recalculate_seed=True
-                    )
-        elif applied_calibration and is_virtual:
-            _recompute_links_after_manual_delete(c, sensor_id)
+            _clear_virtual_sensor_in_cycle_row(c, cycle_row, sid)
+            if system_state == STATE_REST:
+                _recompute_links_after_manual_delete(c, sid)
+            _propagate_virtual_recalculation(
+                c, cid, seed_sensor_id=sid, recalculate_seed=True
+            )
+        elif is_virtual:
+            _recompute_links_after_manual_delete(c, sid)
 
         invalidate_climate_cache()
         work_log.info(
-            f"Deleted manual reading #{reading_id} for sensor #{sensor_id}.",
+            f"Deleted manual reading #{cid} for sensor #{sid}.",
             extra={
                 "i18n_key": "log.manual_reading_deleted",
-                "i18n_params": {"id": reading_id, "sensor_id": sensor_id},
+                "i18n_params": {"id": cid, "sensor_id": sid},
             },
         )
         return {
-            "id": int(reading_id),
-            "sensor_id": sensor_id,
-            "timestamp": rec.get("timestamp"),
-            "cycle_id": cycle_id,
+            "cycle_id": cid,
+            "sensor_id": sid,
+            "timestamp": record_ts,
         }
 
 

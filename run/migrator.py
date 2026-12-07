@@ -25,6 +25,53 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 import run_program
 
 
+################################## Table groups / Групи таблиць ##################################
+
+PRIMARY_TABLE = "table_sensor_data"
+STATS_TABLE = "period_link_stats"
+
+COPYING_TABLES: Tuple[str, ...] = (
+    "settings_table",
+    "heating_branches",
+    "name_sensor",
+    "sensor_links",
+    "relay_table",
+    "heating_table",
+    "programmer_const",
+    "programmer_temporarily",
+    "programmer_week",
+    "programmer_humidity_const",
+)
+
+DEPENDENT_TABLES: Tuple[str, ...] = (
+    "gas_table",
+    # "manual_sensor_readings",
+    "heating_branch_history",
+    "ventilation_table",
+    "history_of_heating",
+    "weather_site_table",
+)
+
+NOT_MIGRATE_TABLES: Set[str] = {
+    PRIMARY_TABLE,
+    STATS_TABLE,
+    "sqlite_sequence",
+    *COPYING_TABLES,
+}
+
+SENSOR_COLUMN_PATTERN = re.compile(r"^(temp|humi|a_humi|dp|voltage|sensor_or_calc)_(\d+)$")
+SENSOR_COLUMN_TYPES: Dict[str, str] = {
+    "temp": "REAL",
+    "humi": "REAL",
+    "a_humi": "REAL",
+    "dp": "REAL",
+    "voltage": "REAL",
+    "sensor_or_calc": "BOOLEAN",
+}
+
+_TS_IN_NAME = re.compile(r"_(\d{8})_(\d{6})$")
+
+
 ####################################### Language / Мова #######################################
 
 CURRENT_LANGUAGE = run_program.CURRENT_LANGUAGE
@@ -213,42 +260,6 @@ MESSAGES = {
 def t(key: str, **params) -> str:
     template = MESSAGES.get(CURRENT_LANGUAGE, {}).get(key) or MESSAGES[DEFAULT_LANGUAGE].get(key, key)
     return template.format(**params)
-
-
-################################## Table groups / Групи таблиць ##################################
-
-COPYING_TABLES: Tuple[str, ...] = (
-    "settings_table",
-    "heating_branches",
-    "name_sensor",
-    "sensor_links",
-    "relay_table",
-    "heating_table",
-    "programmer_const",
-    "programmer_temporarily",
-    "programmer_week",
-    "programmer_humidity_const",
-)
-
-NOT_MIGRATE_TABLES: Set[str] = {
-    "table_sensor_data",
-    "period_link_stats",
-    "manual_sensor_readings",
-    "sqlite_sequence",
-    *COPYING_TABLES,
-}
-
-SENSOR_COLUMN_PATTERN = re.compile(r"^(temp|humi|a_humi|dp|voltage|sensor_or_calc)_(\d+)$")
-SENSOR_COLUMN_TYPES: Dict[str, str] = {
-    "temp": "REAL",
-    "humi": "REAL",
-    "a_humi": "REAL",
-    "dp": "REAL",
-    "voltage": "REAL",
-    "sensor_or_calc": "BOOLEAN",
-}
-
-_TS_IN_NAME = re.compile(r"_(\d{8})_(\d{6})$")
 
 
 ################################## Functions / Функції ##################################
@@ -942,11 +953,14 @@ def main(
             cursor = target_conn.cursor()
             cursor.execute("SELECT name FROM sqlite_master WHERE type='table';")
             target_tables = [row[0] for row in cursor.fetchall()]
+            target_table_set = set(target_tables)
 
             dependent_tables = [
+                t_name for t_name in DEPENDENT_TABLES if t_name in target_table_set
+            ] + [
                 t_name
                 for t_name in target_tables
-                if t_name not in not_migrate
+                if t_name not in not_migrate and t_name not in DEPENDENT_TABLES
             ]
             print(
                 t(
@@ -957,14 +971,14 @@ def main(
             )
 
             copy_latest_config_tables(target_conn, backup_files, copy_tables)
-            migrate_primary_table(target_conn, backup_files, "table_sensor_data")
+            migrate_primary_table(target_conn, backup_files, PRIMARY_TABLE)
             ts_to_id = get_timestamp_to_id_map(target_conn)
             print(t("ts_map_ready", count=len(ts_to_id)))
 
             for table_name in dependent_tables:
                 migrate_dependent_table(target_conn, backup_files, table_name, ts_to_id)
 
-            migrate_period_link_stats(target_conn, backup_files, ts_to_id, "period_link_stats")
+            migrate_period_link_stats(target_conn, backup_files, ts_to_id, STATS_TABLE)
 
     except sqlite3.Error as e:
         print(t("db_critical_error", error=e))

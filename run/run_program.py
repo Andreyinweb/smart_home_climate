@@ -204,17 +204,8 @@ SENSOR_LINKS_TABLE = [
 ]
 
 MANUAL_SENSOR_READINGS_TABLE = [
-    "id INTEGER PRIMARY KEY AUTOINCREMENT",
-    "sensor_id INTEGER NOT NULL REFERENCES name_sensor(id) ON DELETE CASCADE",
-    "timestamp TEXT NOT NULL",
-    "cycle_id INTEGER REFERENCES table_sensor_data(id) ON DELETE SET NULL",
-    "temp REAL NOT NULL",
-    "humi REAL",
-    "a_humi REAL",
-    "system_state TEXT NOT NULL DEFAULT 'rest'",
-    "applied_calibration BOOLEAN NOT NULL DEFAULT 0",
-    "notes TEXT",
-    "created_at TEXT NOT NULL",
+    "id INTEGER PRIMARY KEY REFERENCES table_sensor_data(id) ON DELETE CASCADE",
+    "sensor_ids TEXT NOT NULL DEFAULT '[]'",
 ]
 
 # Dynamic heating branches table (starts empty; users create branches as needed).

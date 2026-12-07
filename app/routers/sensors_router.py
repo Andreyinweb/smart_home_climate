@@ -13,29 +13,16 @@ from pydantic import ValidationError
 from app.core.db_settings import get_settings_db
 from app.core.db_start_config import init_db_start_data
 from app.core.languages import t
-from app.db import crud, queries
+from app.db import crud
 from app.db.connection import get_db_connection
 from app.dependencies import get_template_path, get_templates
 from app.schemas.sensor_schema import (
     INDOOR_SENSOR_ROLES,
-    ManualSensorReadingInput,
-    ManualSensorReadingUpdateInput,
-    SensorLinkRecord,
-    SensorLinkType,
     SensorRecord,
     SensorRole,
-    SensorTransferRequest,
 )
 from app.services import branch_service
-from app.services.climate_service import (
-    MIN_CALIBRATION_PAIRS,
-    calibrate_sensor_links_sync,
-    delete_manual_reading_sync,
-    invalidate_climate_cache,
-    record_manual_reading_sync,
-    transfer_physical_sensor_sync,
-    update_manual_reading_sync,
-)
+from app.services.climate_service import invalidate_climate_cache
 from app.services.header_service import refresh_header
 
 api_log = logging.getLogger("api_app.routers.sensors")
@@ -65,25 +52,6 @@ def _sensor_columns_for_id(sensor_id: int) -> Dict[str, str]:
         f"{prefix}_{sensor_id}": sql_type
         for prefix, sql_type in SENSOR_DATA_COLUMN_TYPES.items()
     }
-
-
-def _normalize_manual_date(raw: Optional[str]) -> str:
-    """Validate YYYY-MM-DD date string or return today's date."""
-    text = str(raw or "").strip()
-    if len(text) == 10:
-        try:
-            datetime.strptime(text, "%Y-%m-%d")
-            return text
-        except ValueError:
-            pass
-    return datetime.now().strftime("%Y-%m-%d")
-
-
-def _load_manual_readings_for_date_sync(date_str: str) -> List[Dict[str, Any]]:
-    try:
-        return crud.query_sync(queries.MANUAL_READINGS_BY_DATE, (f"{date_str}%",))
-    except Exception:
-        return []
 
 
 def ensure_street_sensor_sync() -> None:
@@ -206,69 +174,28 @@ async def _sync_heating_sensors_after_save(
         )
 
 
-def _notices_from_query(request: Request) -> Dict[str, Optional[str]]:
-    """Build localized notice banners from safe redirect query parameters."""
-    qp = request.query_params
-    cal_notice: Optional[str] = None
-    transfer_notice: Optional[str] = None
-    manual_notice: Optional[str] = None
-
-    if "cal" in qp:
-        try:
-            cal_cnt = int(qp["cal"])
-            cal_notice = (
-                t("sensors.calibrate_done", count=cal_cnt)
-                if cal_cnt > 0
-                else t("sensors.calibrate_none", min_pairs=MIN_CALIBRATION_PAIRS)
-            )
-        except ValueError:
-            pass
-
-    if "transfer_old" in qp and "transfer_new" in qp:
-        if qp["transfer_old"].isdigit() and qp["transfer_new"].isdigit():
-            transfer_notice = t(
-                "sensors.transfer_success",
-                old_id=int(qp["transfer_old"]),
-                new_id=int(qp["transfer_new"]),
-            )
-
-    if "manual" in qp and qp["manual"].isdigit():
-        sid = int(qp["manual"])
-        base_msg = t("sensors.manual_saved", sensor_id=sid)
-        cal_applied = qp.get("cal_applied") == "1"
-        state_val = qp.get("state", "rest")
-        detail = (
-            t("sensors.manual_cal_applied")
-            if cal_applied
-            else t("sensors.manual_cal_skipped", state=state_val)
-        )
-        manual_notice = f"{base_msg} ({detail})"
-    elif "manual_updated" in qp and qp["manual_updated"].isdigit():
-        manual_notice = t(
-            "sensors.manual_updated_notice", sensor_id=int(qp["manual_updated"])
-        )
-    elif "manual_deleted" in qp and qp["manual_deleted"].isdigit():
-        manual_notice = t(
-            "sensors.manual_deleted_notice", sensor_id=int(qp["manual_deleted"])
-        )
-
+async def build_sensors_shell_context(
+    request: Request, template_name: str = "sensors.html"
+) -> Dict[str, Any]:
+    """Return shared base_template, is_first_setup, and website_return_time for sensor pages."""
+    is_first_setup = not getattr(request.app.state, "sensors_ready", False)
+    is_web = get_template_path(template_name, request).startswith("web/")
+    if is_first_setup:
+        base_template = "web/base_setup.html" if is_web else "legacy/base_setup.html"
+        website_return_time = 0
+    else:
+        base_template = "web/base.html" if is_web else "legacy/base.html"
+        sys_settings = await get_settings_db(log_to_api=True)
+        website_return_time = getattr(sys_settings, "website_return_time", 0)
     return {
-        "cal_notice_message": cal_notice,
-        "transfer_notice_message": transfer_notice,
-        "manual_notice_message": manual_notice,
+        "base_template": base_template,
+        "is_first_setup": is_first_setup,
+        "website_return_time": website_return_time,
     }
 
 
-async def _load_sensors_context(
-    request: Request,
-    error_message: Optional[str] = None,
-    links_error_message: Optional[str] = None,
-    transfer_error_message: Optional[str] = None,
-    manual_error_message: Optional[str] = None,
-    branch_error_message: Optional[str] = None,
-    manual_date: Optional[str] = None,
-) -> Dict[str, Any]:
-    """Prepare template context for /sensors page."""
+async def load_sensor_collections() -> Dict[str, Any]:
+    """Load normalized street, indoor, physical, and virtual sensor lists from name_sensor."""
     await asyncio.to_thread(ensure_street_sensor_sync)
     rows = await crud.get(
         "name_sensor", start=1, order_col="id", order_asc=True, log_to_api=True
@@ -333,38 +260,7 @@ async def _load_sensors_context(
         if not s["is_new"] and not s["is_real"] and s["enabled"]
     ]
 
-    sensor_links = await crud.get(
-        "sensor_links", start=1, order_col="id", order_asc=True, log_to_api=True
-    )
-    sensor_links.sort(
-        key=lambda r: (int(r.get("priority", 1) or 1), int(r.get("id", 0) or 0))
-    )
-
-    branches = await branch_service.list_branches()
-    branch_has_stats = await branch_service.get_branch_stats_flags()
-    selected_manual_date = _normalize_manual_date(
-        manual_date or request.query_params.get("manual_date")
-    )
-    manual_readings = await asyncio.to_thread(
-        _load_manual_readings_for_date_sync, selected_manual_date
-    )
-
-    is_first_setup = not getattr(request.app.state, "sensors_ready", False)
-    is_web = get_template_path("sensors.html", request).startswith("web/")
-    if is_first_setup:
-        base_template = "web/base_setup.html" if is_web else "legacy/base_setup.html"
-        website_return_time = 0
-    else:
-        base_template = "web/base.html" if is_web else "legacy/base.html"
-        sys_settings = await get_settings_db(log_to_api=True)
-        website_return_time = getattr(sys_settings, "website_return_time", 0)
-
-    notices = _notices_from_query(request)
-
     return {
-        "base_template": base_template,
-        "is_first_setup": is_first_setup,
-        "website_return_time": website_return_time,
         "street_sensor": street_sensor,
         "indoor_sensors": indoor_sensors,
         "saved_sensors": saved_sensors,
@@ -373,31 +269,40 @@ async def _load_sensors_context(
         "physical_indoor_count": physical_indoor_count,
         "active_temp_id": active_temp_id,
         "active_humi_id": active_humi_id,
-        "sensor_links": sensor_links,
-        "link_types": [lt.value for lt in SensorLinkType],
-        "branches": branches,
-        "branch_has_stats": branch_has_stats,
-        "min_calibration_pairs": MIN_CALIBRATION_PAIRS,
-        "manual_date": selected_manual_date,
-        "manual_readings": manual_readings,
-        "empty_new_sensor": _draft_indoor_sensor(max_id + 1),
-        "next_sensor_id": max_id + 1,
-        "roles": list(INDOOR_SENSOR_ROLES),
-        "error_message": error_message,
-        "links_error_message": links_error_message,
-        "transfer_error_message": transfer_error_message,
-        "manual_error_message": manual_error_message,
-        "branch_error_message": branch_error_message,
-        **notices,
+        "max_id": max_id,
     }
 
 
-@router.get("/sensors", response_class=HTMLResponse, summary="Sensors configuration page")
+async def _load_sensors_context(
+    request: Request,
+    error_message: Optional[str] = None,
+    branch_error_message: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Prepare template context for /sensors page (sensors + heating branches)."""
+    shell = await build_sensors_shell_context(request, "sensors.html")
+    collections = await load_sensor_collections()
+    branches = await branch_service.list_branches()
+    branch_has_stats = await branch_service.get_branch_stats_flags()
+    max_id = collections.pop("max_id")
+
+    return {
+        **shell,
+        **collections,
+        "branches": branches,
+        "branch_has_stats": branch_has_stats,
+        "next_sensor_id": max_id + 1,
+        "roles": list(INDOOR_SENSOR_ROLES),
+        "error_message": error_message,
+        "branch_error_message": branch_error_message,
+    }
+
+
+@router.get("/sensors", response_class=HTMLResponse, summary="Sensors and branches configuration page")
 async def get_sensors_page(
     request: Request,
     templates: Jinja2Templates = Depends(get_templates),
 ) -> Any:
-    """Render HTML page for configuring sensors, links, transfer wizard, and manual readings."""
+    """Render HTML page for configuring sensors and heating branches (also used on first setup)."""
     api_log.info("GET /sensors -> open sensors configuration page")
     context = await _load_sensors_context(request)
     return templates.TemplateResponse(
@@ -432,7 +337,6 @@ async def save_sensors(
     records_to_save: List[SensorRecord] = []
 
     try:
-        # 1. Street sensor (id=1): only is_real and mac can be changed.
         street_existing = existing_by_id.get(1, {})
         street_is_real = str(form_data.get("street_is_real", "0")).strip() in (
             "1",
@@ -456,7 +360,6 @@ async def save_sensors(
             )
         )
 
-        # 2. Indoor sensors (id >= 2).
         raw_indices = form_data.getlist("row_index")
         next_new_id = max(existing_by_id.keys(), default=1) + 1
         seen_ids = {1}
@@ -686,357 +589,6 @@ async def delete_sensor_branch(
 
     return RedirectResponse(
         url="/sensors#branchesSection", status_code=status.HTTP_303_SEE_OTHER
-    )
-
-
-@router.post("/api/sensors/links/save")
-async def save_sensor_links(
-    request: Request,
-    templates: Jinja2Templates = Depends(get_templates),
-) -> Any:
-    """Create, update, and delete sensor restoration links in sensor_links."""
-    form_data = await request.form()
-
-    existing_sensors = await crud.get(
-        "name_sensor", start=1, order_col="id", order_asc=True, log_to_api=True
-    )
-    valid_sensor_ids = {int(s["id"]) for s in existing_sensors}
-
-    existing_links = await crud.get(
-        "sensor_links", start=1, order_col="id", order_asc=True, log_to_api=True
-    )
-    existing_link_ids = {int(lk["id"]) for lk in existing_links}
-
-    raw_indices = form_data.getlist("link_row_index")
-    links_to_save: List[SensorLinkRecord] = []
-    seen_pairs: set[Tuple[int, int, str]] = set()
-
-    try:
-        for idx in raw_indices:
-            prefix = f"l_{idx}_"
-            raw_id = str(form_data.get(f"{prefix}id", "")).strip()
-            raw_target = str(form_data.get(f"{prefix}target_sensor_id", "")).strip()
-            raw_source = str(form_data.get(f"{prefix}source_sensor_id", "")).strip()
-            raw_type = str(
-                form_data.get(f"{prefix}link_type", SensorLinkType.FALLBACK.value)
-            ).strip()
-            raw_priority = str(form_data.get(f"{prefix}priority", "1")).strip() or "1"
-            raw_offset = (
-                str(form_data.get(f"{prefix}temp_offset", "0.0")).strip() or "0.0"
-            )
-            raw_gradient = (
-                str(form_data.get(f"{prefix}temp_gradient_per_m", "0.0")).strip()
-                or "0.0"
-            )
-            raw_ratio = str(form_data.get(f"{prefix}ah_ratio", "1.0")).strip() or "1.0"
-
-            link_id = int(raw_id) if raw_id.isdigit() and int(raw_id) in existing_link_ids else None
-            target_id = int(raw_target)
-            source_id = int(raw_source)
-
-            if target_id not in valid_sensor_ids or source_id not in valid_sensor_ids:
-                raise ValueError(t("sensors.err_link_sensor_missing"))
-
-            rec = SensorLinkRecord(
-                id=link_id,
-                target_sensor_id=target_id,
-                source_sensor_id=source_id,
-                link_type=SensorLinkType(raw_type),
-                priority=int(raw_priority),
-                temp_offset=float(raw_offset),
-                temp_gradient_per_m=float(raw_gradient),
-                ah_ratio=float(raw_ratio),
-            )
-            pair_key = (rec.target_sensor_id, rec.source_sensor_id, rec.link_type.value)
-            if pair_key in seen_pairs:
-                raise ValueError(t("sensors.err_link_duplicate"))
-            seen_pairs.add(pair_key)
-            links_to_save.append(rec)
-
-    except (ValidationError, ValueError) as exc:
-        api_log.warning(f"POST /api/sensors/links/save validation error: {exc}")
-        context = await _load_sensors_context(request, links_error_message=str(exc))
-        return templates.TemplateResponse(
-            request=request,
-            name=get_template_path("sensors.html", request),
-            context=context,
-            status_code=status.HTTP_400_BAD_REQUEST,
-        )
-
-    kept_ids = {rec.id for rec in links_to_save if rec.id is not None}
-    deleted_ids = sorted(existing_link_ids - kept_ids)
-
-    update_payload = [
-        {
-            "id": rec.id,
-            "target_sensor_id": rec.target_sensor_id,
-            "source_sensor_id": rec.source_sensor_id,
-            "link_type": rec.link_type.value,
-            "temp_offset": rec.temp_offset,
-            "temp_gradient_per_m": rec.temp_gradient_per_m,
-            "ah_ratio": rec.ah_ratio,
-            "priority": rec.priority,
-        }
-        for rec in links_to_save
-        if rec.id is not None
-    ]
-    insert_payload = [
-        {
-            "target_sensor_id": rec.target_sensor_id,
-            "source_sensor_id": rec.source_sensor_id,
-            "link_type": rec.link_type.value,
-            "temp_offset": rec.temp_offset,
-            "temp_gradient_per_m": rec.temp_gradient_per_m,
-            "ah_ratio": rec.ah_ratio,
-            "priority": rec.priority,
-        }
-        for rec in links_to_save
-        if rec.id is None
-    ]
-
-    with get_db_connection() as conn:
-        if deleted_ids:
-            crud.delete_sync(
-                "sensor_links", pk=deleted_ids, pk_col="id", conn=conn, log_to_api=True
-            )
-        if update_payload:
-            crud.upsert_sync(
-                "sensor_links", update_payload, pk_col="id", conn=conn, log_to_api=True
-            )
-        if insert_payload:
-            crud.query_sync(
-                "INSERT INTO sensor_links "
-                "(target_sensor_id, source_sensor_id, link_type, temp_offset, "
-                "temp_gradient_per_m, ah_ratio, priority) "
-                "VALUES (:target_sensor_id, :source_sensor_id, :link_type, :temp_offset, "
-                ":temp_gradient_per_m, :ah_ratio, :priority);",
-                insert_payload,
-                conn=conn,
-                log_to_api=True,
-            )
-
-    invalidate_climate_cache()
-    return RedirectResponse(url="/sensors", status_code=status.HTTP_303_SEE_OTHER)
-
-
-@router.post("/api/sensors/links/calibrate")
-async def calibrate_sensor_links() -> RedirectResponse:
-    """Auto-calibrate sensor_links from accumulated live resting pairs."""
-    updated = await asyncio.to_thread(calibrate_sensor_links_sync)
-    return RedirectResponse(
-        url=f"/sensors?cal={updated}",
-        status_code=status.HTTP_303_SEE_OTHER,
-    )
-
-
-@router.post("/api/sensors/transfer")
-async def transfer_physical_sensor(
-    request: Request,
-    templates: Jinja2Templates = Depends(get_templates),
-) -> Any:
-    """Atomically move a physical BLE sensor to a new room and switch old spot to virtual."""
-    form_data = await request.form()
-    branches = await branch_service.list_branches()
-    valid_branch_ids = {int(b["id"]) for b in branches}
-
-    try:
-        raw_old_id = str(form_data.get("old_sensor_id", "")).strip()
-        if not raw_old_id.isdigit():
-            raise ValueError(t("sensors.err_transfer_not_real"))
-
-        raw_branch = str(form_data.get("new_branch", "0")).strip() or "0"
-        new_branch = int(raw_branch) if raw_branch.isdigit() else 0
-        if new_branch != 0 and new_branch not in valid_branch_ids:
-            new_branch = 0
-
-        req_dto = SensorTransferRequest(
-            old_sensor_id=int(raw_old_id),
-            new_name=str(form_data.get("new_name", "")).strip(),
-            new_room=str(form_data.get("new_room", "")).strip() or None,
-            new_mac=str(form_data.get("new_mac", "")).strip(),
-            new_height=float(str(form_data.get("new_height", "0.0")).strip() or "0.0"),
-            new_role=SensorRole(
-                str(form_data.get("new_role", SensorRole.TEMPERATURE_HUMIDITY.value)).strip()
-            ),
-            new_branch=new_branch,
-            link_as_virtual=str(form_data.get("link_as_virtual", "1")).strip()
-            in ("1", "true", "on"),
-            update_heating_pointers=str(
-                form_data.get("update_heating_pointers", "1")
-            ).strip()
-            in ("1", "true", "on"),
-        )
-
-        result = await asyncio.to_thread(
-            transfer_physical_sensor_sync,
-            old_sensor_id=req_dto.old_sensor_id,
-            new_name=req_dto.new_name,
-            new_mac=req_dto.new_mac,
-            new_room=req_dto.new_room,
-            new_height=req_dto.new_height,
-            new_role=req_dto.new_role.value,
-            new_branch=req_dto.new_branch,
-            link_as_virtual=req_dto.link_as_virtual,
-            update_heating_pointers=req_dto.update_heating_pointers,
-        )
-    except (ValidationError, ValueError) as exc:
-        api_log.warning(f"POST /api/sensors/transfer rejected: {exc}")
-        context = await _load_sensors_context(
-            request, transfer_error_message=str(exc)
-        )
-        return templates.TemplateResponse(
-            request=request,
-            name=get_template_path("sensors.html", request),
-            context=context,
-            status_code=status.HTTP_400_BAD_REQUEST,
-        )
-
-    request.app.state.sensors_ready = True
-    try:
-        await refresh_header()
-    except Exception:
-        pass
-
-    return RedirectResponse(
-        url=(
-            f"/sensors?transfer_old={result['old_sensor_id']}"
-            f"&transfer_new={result['new_sensor_id']}"
-        ),
-        status_code=status.HTTP_303_SEE_OTHER,
-    )
-
-
-@router.post("/api/sensors/manual-reading")
-async def record_manual_reading(
-    request: Request,
-    templates: Jinja2Templates = Depends(get_templates),
-) -> Any:
-    """Save an authoritative manual reading from a non-BLE room thermometer/hygrometer."""
-    form_data = await request.form()
-
-    try:
-        raw_sid = str(form_data.get("sensor_id", "")).strip()
-        if not raw_sid.isdigit():
-            raise ValueError(t("sensors.err_manual_not_virtual"))
-        raw_temp = str(form_data.get("temp", "")).strip()
-        if not raw_temp:
-            raise ValueError(t("sensors.err_manual_invalid"))
-        raw_humi = str(form_data.get("humi", "")).strip()
-        raw_ts = str(form_data.get("timestamp", "")).strip()
-        raw_notes = str(form_data.get("notes", "")).strip()
-
-        dto = ManualSensorReadingInput(
-            sensor_id=int(raw_sid),
-            temp=float(raw_temp),
-            humi=float(raw_humi) if raw_humi else None,
-            timestamp=raw_ts or None,
-            notes=raw_notes or None,
-        )
-        res = await asyncio.to_thread(
-            record_manual_reading_sync,
-            sensor_id=dto.sensor_id,
-            temp=dto.temp,
-            humi=dto.humi,
-            timestamp=dto.timestamp,
-            notes=dto.notes,
-        )
-    except (ValidationError, ValueError) as exc:
-        api_log.warning(f"POST /api/sensors/manual-reading rejected: {exc}")
-        context = await _load_sensors_context(
-            request, manual_error_message=str(exc)
-        )
-        return templates.TemplateResponse(
-            request=request,
-            name=get_template_path("sensors.html", request),
-            context=context,
-            status_code=status.HTTP_400_BAD_REQUEST,
-        )
-
-    cal_flag = 1 if res.get("applied_calibration") else 0
-    state_val = res.get("system_state", "rest")
-    target_date = _normalize_manual_date(str(res.get("timestamp") or "")[:10])
-    return RedirectResponse(
-        url=(
-            f"/sensors?manual_date={target_date}"
-            f"&manual={res['sensor_id']}&cal_applied={cal_flag}&state={state_val}#manualSection"
-        ),
-        status_code=status.HTTP_303_SEE_OTHER,
-    )
-
-
-@router.post("/api/sensors/manual-reading/{reading_id}/update")
-async def update_manual_reading(
-    reading_id: int,
-    request: Request,
-    templates: Jinja2Templates = Depends(get_templates),
-) -> Any:
-    """Update temp and optional humi of an existing manual reading and linked table_sensor_data cell."""
-    form_data = await request.form()
-    target_date = _normalize_manual_date(form_data.get("manual_date"))
-
-    try:
-        raw_temp = str(form_data.get("temp", "")).strip()
-        if not raw_temp:
-            raise ValueError(t("sensors.err_manual_invalid"))
-        raw_humi = str(form_data.get("humi", "")).strip()
-
-        dto = ManualSensorReadingUpdateInput(
-            temp=float(raw_temp),
-            humi=float(raw_humi) if raw_humi else None,
-        )
-        res = await asyncio.to_thread(
-            update_manual_reading_sync,
-            reading_id=reading_id,
-            temp=dto.temp,
-            humi=dto.humi,
-        )
-    except (ValidationError, ValueError) as exc:
-        api_log.warning(f"POST /api/sensors/manual-reading/{reading_id}/update rejected: {exc}")
-        context = await _load_sensors_context(
-            request, manual_error_message=str(exc), manual_date=target_date
-        )
-        return templates.TemplateResponse(
-            request=request,
-            name=get_template_path("sensors.html", request),
-            context=context,
-            status_code=status.HTTP_400_BAD_REQUEST,
-        )
-
-    return RedirectResponse(
-        url=f"/sensors?manual_date={target_date}&manual_updated={res['sensor_id']}#manualSection",
-        status_code=status.HTTP_303_SEE_OTHER,
-    )
-
-
-@router.post("/api/sensors/manual-reading/{reading_id}/delete")
-async def delete_manual_reading(
-    reading_id: int,
-    request: Request,
-    templates: Jinja2Templates = Depends(get_templates),
-) -> Any:
-    """Delete a manual reading, clear its values in table_sensor_data, and recalculate if possible."""
-    form_data = await request.form()
-    target_date = _normalize_manual_date(form_data.get("manual_date"))
-
-    try:
-        res = await asyncio.to_thread(
-            delete_manual_reading_sync, reading_id=reading_id
-        )
-    except ValueError as exc:
-        api_log.warning(f"POST /api/sensors/manual-reading/{reading_id}/delete rejected: {exc}")
-        context = await _load_sensors_context(
-            request, manual_error_message=str(exc), manual_date=target_date
-        )
-        return templates.TemplateResponse(
-            request=request,
-            name=get_template_path("sensors.html", request),
-            context=context,
-            status_code=status.HTTP_400_BAD_REQUEST,
-        )
-
-    return RedirectResponse(
-        url=f"/sensors?manual_date={target_date}&manual_deleted={res['sensor_id']}#manualSection",
-        status_code=status.HTTP_303_SEE_OTHER,
     )
 
 
