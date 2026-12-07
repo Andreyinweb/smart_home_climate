@@ -139,6 +139,9 @@ class Settings(BaseSettings, ClimatePhysicsDefaults):
         default=300, alias="INTERVAL_SECONDS", ge=1
     )
     max_retries: int = Field(default=5, alias="MAX_RETRIES", ge=1)
+    connection_timeout: float = Field(
+        default=15.0, alias="CONNECTION_TIMEOUT", gt=0
+    )
     website_return_time: int = Field(default=300, alias="WEBSITE_RETURN_TIME", ge=0)
 
     # --- Boiler USB relay settings ---

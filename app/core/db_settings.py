@@ -59,14 +59,17 @@ async def _read_settings(
         )
         return None
     row = dict(rows[0])
-    if not row.get("site_weather"):
+    if not row.get("site_weather") or row.get("connection_timeout") is None:
         from app.core.config import settings as cfg_settings
 
-        row["site_weather"] = (
-            cfg_settings.site_weather.value
-            if hasattr(cfg_settings.site_weather, "value")
-            else str(cfg_settings.site_weather)
-        )
+        if not row.get("site_weather"):
+            row["site_weather"] = (
+                cfg_settings.site_weather.value
+                if hasattr(cfg_settings.site_weather, "value")
+                else str(cfg_settings.site_weather)
+            )
+        if row.get("connection_timeout") is None:
+            row["connection_timeout"] = cfg_settings.connection_timeout
     validated = SystemSettings.model_validate(row)
     set_current_language(validated.language)
     _sync_runtime_weather_provider(validated.site_weather)
@@ -106,7 +109,10 @@ async def update_settings(
 
     await crud.add_columns(
         "settings_table",
-        {"site_weather": "TEXT DEFAULT 'MET_NO'"},
+        {
+            "site_weather": "TEXT DEFAULT 'MET_NO'",
+            "connection_timeout": "REAL DEFAULT 15.0",
+        },
         log_to_api=log_to_api,
     )
 

@@ -26,6 +26,9 @@ class SystemSettings(BaseModel):
     max_retries: int = Field(
         ge=1, description="Maximum number of retries after a failed request"
     )
+    connection_timeout: float = Field(
+        default=15.0, gt=0, description="BLE connection timeout in seconds"
+    )
     website_return_time: int = Field(
         ge=0, description="Delay before returning to weather site data (seconds)"
     )
@@ -82,6 +85,7 @@ class SystemSettingsUpdate(BaseModel):
     interval_seconds: Optional[int] = Field(default=None, ge=1)
     previous_interval_in_seconds: Optional[int] = Field(default=None, ge=1)
     max_retries: Optional[int] = Field(default=None, ge=1)
+    connection_timeout: Optional[float] = Field(default=None, gt=0)
     website_return_time: Optional[int] = Field(default=None, ge=0)
 
     absolute_humidity_tolerance: Optional[float] = None

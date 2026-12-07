@@ -49,9 +49,15 @@
             </div>
         </div>
 
-        <div class="field">
-            <label class="label" for="website_return_time">{{ t('settings.website_return_time') }}</label>
-            <input type="number" id="website_return_time" name="website_return_time" class="inp" value="{{ website_return_time }}" min="0" required>
+        <div class="fields">
+            <div class="field">
+                <label class="label" for="connection_timeout">{{ t('settings.connection_timeout') }}</label>
+                <input type="number" step="0.5" id="connection_timeout" name="connection_timeout" class="inp" value="{{ connection_timeout }}" min="1" required>
+            </div>
+            <div class="field">
+                <label class="label" for="website_return_time">{{ t('settings.website_return_time') }}</label>
+                <input type="number" id="website_return_time" name="website_return_time" class="inp" value="{{ website_return_time }}" min="0" required>
+            </div>
         </div>
     </section>
 

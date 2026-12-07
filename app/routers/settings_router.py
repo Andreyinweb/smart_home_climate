@@ -39,6 +39,7 @@ def _fallback_settings_dict() -> Dict[str, Any]:
         "interval_seconds": config_settings.interval_seconds,
         "previous_interval_in_seconds": config_settings.previous_interval_in_seconds,
         "max_retries": config_settings.max_retries,
+        "connection_timeout": config_settings.connection_timeout,
         "website_return_time": config_settings.website_return_time,
         "absolute_humidity_tolerance": config_settings.absolute_humidity_tolerance,
         "minimum_humidity": config_settings.minimum_humidity,
@@ -115,6 +116,7 @@ async def update_settings(
             payload[field] = parsed
 
     float_fields = (
+        "connection_timeout",
         "absolute_humidity_tolerance",
         "minimum_humidity",
         "target_rh",

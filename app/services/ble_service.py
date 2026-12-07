@@ -8,6 +8,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from bleak import BleakClient
 
+from app.core.config import settings
+from app.core.db_settings import get_settings_db
 from app.db import crud
 from app.schemas.settings_schema import SystemSettings
 
@@ -73,16 +75,26 @@ def _parse_xiaomi_packet(
 
 
 async def read_single_sensor(
-    mac_address: str, connection_timeout: float = 15.0, read_timeout: float = 10.0
+    mac_address: str,
+    connection_timeout: Optional[float] = None,
+    read_timeout: float = 10.0,
 ) -> Dict[str, float]:
     """
     Connect to a BLE sensor by MAC address and read current climate values.
+    Uses connection_timeout from settings_table when not explicitly provided.
 
     Returns:
         Dict with keys 'temp', 'humi', and 'voltage'.
     """
     # Debug stub:
     # return fake_sensor_data()
+
+    if connection_timeout is None:
+        sys_settings = await get_settings_db()
+        connection_timeout = float(
+            getattr(sys_settings, "connection_timeout", settings.connection_timeout)
+            or settings.connection_timeout
+        )
 
     data_received = asyncio.Event()
     result: Dict[str, float] = {}
@@ -138,6 +150,14 @@ async def fetch_all_ble_sensors(
         sensors, key=lambda r: (int(r.get("sort_order", 0) or 0), int(r["id"]))
     )
     max_retries = int(getattr(sys_settings, "max_retries", 5) or 5)
+    conn_timeout = (
+        float(
+            getattr(sys_settings, "connection_timeout", settings.connection_timeout)
+            or settings.connection_timeout
+        )
+        if sys_settings is not None
+        else None
+    )
 
     successful_labels: List[str] = []
 
@@ -162,7 +182,7 @@ async def fetch_all_ble_sensors(
         while "temp" not in data and retries < max_retries:
             retries += 1
             try:
-                data = await read_single_sensor(mac)
+                data = await read_single_sensor(mac, connection_timeout=conn_timeout)
             except Exception as e:
                 err_msg = str(e).strip() or type(e).__name__
                 work_log.debug(

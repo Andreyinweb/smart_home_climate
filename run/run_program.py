@@ -119,6 +119,7 @@ SETTINGS_TABLE = [
     "interval_seconds INTEGER",
     "previous_interval_in_seconds INTEGER",
     "max_retries INTEGER",
+    "connection_timeout REAL DEFAULT 15.0",
     "website_return_time INTEGER",
     "absolute_humidity_tolerance REAL",
     "minimum_humidity REAL",

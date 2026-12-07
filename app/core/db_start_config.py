@@ -123,7 +123,10 @@ async def init_settings_table(log_to_api: bool = False) -> None:
     """
     await crud.add_columns(
         "settings_table",
-        {"site_weather": "TEXT DEFAULT 'MET_NO'"},
+        {
+            "site_weather": "TEXT DEFAULT 'MET_NO'",
+            "connection_timeout": "REAL DEFAULT 15.0",
+        },
         log_to_api=log_to_api,
     )
     rows = await crud.get("settings_table", pk=1, log_to_api=log_to_api)
@@ -145,6 +148,7 @@ async def init_settings_table(log_to_api: bool = False) -> None:
         "interval_seconds": settings.interval_seconds,
         "previous_interval_in_seconds": settings.previous_interval_in_seconds,
         "max_retries": settings.max_retries,
+        "connection_timeout": settings.connection_timeout,
         "website_return_time": settings.website_return_time,
         "absolute_humidity_tolerance": settings.absolute_humidity_tolerance,
         "minimum_humidity": settings.minimum_humidity,
