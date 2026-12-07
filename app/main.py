@@ -30,6 +30,7 @@ from app.routers import (
     sensors_router,
     settings_router,
     ventilation_router,
+    weather_router,
 )
 from app.routers.sensors_router import ensure_street_sensor_sync, has_configured_sensors
 
@@ -378,6 +379,7 @@ app.include_router(sensor_links_router.router)
 app.include_router(sensor_manual_router.router)
 app.include_router(heating_router.router)
 app.include_router(programmer_router.router)
+app.include_router(weather_router.router)
 
 if (
     settings.app_env == AppEnv.DEVELOPMENT

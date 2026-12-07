@@ -133,6 +133,7 @@ SETTINGS_TABLE = [
     "programmer_mode TEXT",
     "humidity_programmer BOOLEAN",
     "language TEXT DEFAULT 'en'",
+    "site_weather TEXT DEFAULT 'MET_NO'",
 ]
 
 NAME_SENSOR_TABLE = [

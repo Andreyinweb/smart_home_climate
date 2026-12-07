@@ -15,7 +15,7 @@ Behavior notes:
 
 import logging
 from datetime import datetime
-from typing import Optional
+from typing import Any, Optional
 
 from app.core.languages import set_current_language, t
 from app.db import crud
@@ -28,6 +28,15 @@ api_log = logging.getLogger("api_app.db_settings")
 def _logger(log_to_api: bool) -> logging.Logger:
     """Return api_log (True) or work_log (False)."""
     return api_log if log_to_api else work_log
+
+
+def _sync_runtime_weather_provider(raw_provider: Any) -> None:
+    """Keep config.settings.site_weather synchronized with persisted settings_table."""
+    from app.core.config import WeatherProvider, settings
+
+    val = str(raw_provider or "").strip().upper()
+    if val in {p.value for p in WeatherProvider}:
+        settings.site_weather = WeatherProvider(val)
 
 
 async def _read_settings(
@@ -49,8 +58,18 @@ async def _read_settings(
             f"Settings record id={settings_id} not found in 'settings_table'."
         )
         return None
-    validated = SystemSettings.model_validate(rows[0])
+    row = dict(rows[0])
+    if not row.get("site_weather"):
+        from app.core.config import settings as cfg_settings
+
+        row["site_weather"] = (
+            cfg_settings.site_weather.value
+            if hasattr(cfg_settings.site_weather, "value")
+            else str(cfg_settings.site_weather)
+        )
+    validated = SystemSettings.model_validate(row)
     set_current_language(validated.language)
+    _sync_runtime_weather_provider(validated.site_weather)
     return validated
 
 
@@ -85,6 +104,12 @@ async def update_settings(
     """
     logger = _logger(log_to_api)
 
+    await crud.add_columns(
+        "settings_table",
+        {"site_weather": "TEXT DEFAULT 'MET_NO'"},
+        log_to_api=log_to_api,
+    )
+
     current = await _read_settings(settings_id, log_to_api)
     if current is None:
         logger.error(
@@ -107,6 +132,7 @@ async def update_settings(
         "settings_table", [updated.model_dump()], pk_col="id", log_to_api=log_to_api
     )
     set_current_language(updated.language)
+    _sync_runtime_weather_provider(updated.site_weather)
     if "language" in changes:
         await sync_street_sensor_name(updated.language, log_to_api=log_to_api)
     logger.debug(f"Settings id={settings_id} updated: {sorted(changes)}.")

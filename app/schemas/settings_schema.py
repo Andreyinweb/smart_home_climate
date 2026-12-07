@@ -5,6 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 SupportedLanguage = Literal["ru", "uk", "de", "en"]
+SupportedWeatherProvider = Literal["OPEN_METEO", "MET_NO", "OPENWEATHERMAP", "TOMORROW"]
 
 
 class SystemSettings(BaseModel):
@@ -59,7 +60,7 @@ class SystemSettings(BaseModel):
         default=1.0, description="Temperature hysteresis dead band (C)"
     )
 
-    # Programmer and language settings
+    # Programmer, weather provider and language settings
     programmer_mode: str = Field(
         default="PROGRAMMER_CONST", description="Temperature programmer mode"
     )
@@ -68,6 +69,10 @@ class SystemSettings(BaseModel):
     )
     language: SupportedLanguage = Field(
         default="en", description="System language code (ru, uk, de, en)"
+    )
+    site_weather: SupportedWeatherProvider = Field(
+        default="MET_NO",
+        description="Permanent weather provider used in the polling cycle",
     )
 
 
@@ -95,3 +100,4 @@ class SystemSettingsUpdate(BaseModel):
     programmer_mode: Optional[str] = None
     humidity_programmer: Optional[bool] = None
     language: Optional[SupportedLanguage] = None
+    site_weather: Optional[SupportedWeatherProvider] = None

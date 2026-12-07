@@ -16,6 +16,7 @@
 {%- elif name == 'alert' %}<path d="M12 3l10 18H2zM12 10v5M12 18h.01"/>
 {%- elif name == 'theme' %}<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18z"/>
 {%- elif name == 'globe' %}<circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>
+{%- elif name == 'cloud' %}<path d="M17.5 19H7a4 4 0 0 1-.5-7.97A5.5 5.5 0 0 1 17.2 9.2 3.8 3.8 0 0 1 17.5 19z"/>
 {%- endif -%}
 </svg>
 {%- endmacro %}
@@ -43,6 +44,7 @@
         ('/heating', t('nav.heating'), 'flame'),
         ('/programmer', t('nav.programmer'), 'clock'),
         ('/graphs', t('nav.graphs'), 'chart'),
+        ('/weather', t('nav.weather'), 'cloud'),
         ('/gas/table', t('nav.table'), 'table'),
         ('/gas', t('nav.gas'), 'gauge'),
         ('/settings', t('nav.settings'), 'gear')
@@ -67,7 +69,7 @@
             <div class="panel">
                 <div class="panel-top">
                     <span class="label">{{ t('hdr.temp_sensor') }} <strong class="sensor-name">{{ hdr.temp_sensor_name|default('—') }}</strong></span>
-                    <span class="label">{{ t('hdr.street') }} <strong class="sensor-name">{{ hdr.t_street|default('—') }}</strong></span>
+                    <a class="label plain-link" href="/weather">{{ t('hdr.street') }} <strong class="sensor-name">{{ hdr.t_street|default('—') }}</strong></a>
                 </div>
                 <div class="temps">
                     <div><a class="plain-link" href="/programmer"><div class="label">{{ t('hdr.from') }}</div><div class="min">{{ hdr.t_min|default('—') }} °C</div></a></div>
@@ -77,7 +79,7 @@
                 <div class="sep"></div>
                 <div class="panel-top">
                     <span class="label">{{ t('hdr.humidity') }} <strong class="sensor-name">{{ hdr.humi_sensor_name|default('—') }}</strong></span>
-                    <span class="label">{{ t('hdr.street') }} <strong class="sensor-name">{{ hdr.h_street|default('—') }}</strong></span>
+                    <a class="label plain-link" href="/weather">{{ t('hdr.street') }} <strong class="sensor-name">{{ hdr.h_street|default('—') }}</strong></a>
                 </div>
                 <div class="temps">
                     <div><div class="label">{{ t('hdr.from') }}</div><div class="min">{{ hdr.h_min|default('—') }} %</div></div>

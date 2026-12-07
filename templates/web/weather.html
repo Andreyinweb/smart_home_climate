@@ -1,0 +1,864 @@
+{# templates/web/weather.html #}
+{% extends "web/base.html" %}
+
+{% block title %}{{ t('weather.title') }}{% endblock %}
+
+{% block content %}
+
+<div class="page-head">
+    <h1>{{ t('weather.title') }}</h1>
+    <span class="label" id="weatherMeta">{{ payload.location.lat }}, {{ payload.location.lon }}</span>
+</div>
+
+{% if banner_notice %}
+<div class="notice-item" role="status">{{ banner_notice }}</div>
+{% endif %}
+
+<div id="weatherError" class="error-item" role="alert"{% if not banner_error and not payload.forecast_error %} hidden{% endif %}>
+    <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l10 18H2zM12 10v5M12 18h.01"/></svg>
+    <span id="weatherErrorText">{{ banner_error or payload.forecast_error or '' }}</span>
+</div>
+
+<!-- TOP: VIEW PROVIDER SELECTOR (TEMPORARY PREVIEW) -->
+<section class="card stack">
+    <div class="card-head">
+        <div class="card-title">{{ t('weather.view_provider') }}</div>
+        <button type="button" class="btn btn-ghost btn-sm" id="refreshForecastBtn">{{ t('weather.refresh_btn') }}</button>
+    </div>
+    <div class="weather-tabs" id="viewProviderTabs">
+        {% for p in payload.providers %}
+        <button type="button"
+                class="weather-tab{% if p.id == payload.view_provider %} active{% endif %}{% if not p.has_key %} disabled{% endif %}"
+                data-view-provider="{{ p.id }}"
+                title="{{ p.label }} ({{ p.granularity }})">
+            {% if p.is_cycle %}<span class="weather-dot" title="{{ t('weather.cycle_active_badge') }}"></span>{% endif %}
+            <span>{{ p.label }}</span>
+            <small class="label">{{ p.granularity }}</small>
+            {% if not p.has_key %}<small class="text-red">({{ t('weather.no_key_badge') }})</small>{% endif %}
+        </button>
+        {% endfor %}
+    </div>
+    <div class="cal-meta" id="forecastMetaBadges">
+        <span class="cal-pill ok" id="cycleBadge">{{ t('weather.cycle_current') }} {{ payload.cycle_provider }}</span>
+        <span class="cal-pill" id="freshnessBadge">
+            {% if payload.forecast_from_cache %}{{ t('weather.cache_badge') }}{% else %}{{ t('weather.live_badge') }}{% endif %}
+            {% if payload.forecast_fetched_at %} · {{ payload.forecast_fetched_at[11:16] }}{% endif %}
+        </span>
+    </div>
+</section>
+
+<!-- CURRENT WEATHER & HOUSE COMPARISON -->
+<section class="card stack" id="currentCard">
+    <div class="card-head">
+        <div class="card-title">{{ t('weather.current_title') }}</div>
+        <span class="label" id="currentTsLabel">{{ payload.current.timestamp if payload.current else '—' }}</span>
+    </div>
+
+    <div class="weather-hero" id="currentHero">
+        <div class="weather-hero-left">
+            <div class="weather-scene" id="currentIconBox"></div>
+            <div>
+                <div class="weather-temp-big" id="curTempBig">{{ (payload.current.temp ~ ' °C') if payload.current and payload.current.temp is not none else '—' }}</div>
+                <div class="weather-cond-sub" id="curCondSub">
+                    {% if payload.current %}
+                        {{ t('weather.cond_' ~ payload.current.condition) }}
+                        {% if payload.current.feels_like is not none %} · {{ t('weather.feels_like') }} {{ payload.current.feels_like }} °C{% endif %}
+                    {% else %}—{% endif %}
+                </div>
+            </div>
+        </div>
+        <div class="weather-hero-right" id="curHouseDelta">
+            <div class="label">{{ t('weather.house_compare') }}</div>
+            <div>
+                <b id="curStreetVal">{{ (payload.house.street_temp ~ ' °C') if payload.house.street_temp is not none else '—' }}</b>
+                <span class="label" id="curDeltaT">
+                    {% if payload.current and payload.current.delta_vs_street_temp is not none %}
+                        (Δ {{ '%+.1f'|format(payload.current.delta_vs_street_temp) }}°)
+                    {% endif %}
+                </span>
+            </div>
+            <div class="label">{{ t('weather.house_indoor') }}: {{ (payload.house.indoor_temp ~ ' °C / ' ~ payload.house.indoor_ah ~ ' ' ~ t('unit.gm3')) if payload.house.indoor_ah is not none else '—' }}</div>
+        </div>
+    </div>
+
+    <div class="weather-grid" id="currentMetricsGrid">
+        <div class="weather-tile"><span class="label">{{ t('dash.rh_col') }} / AH</span><b id="tileHum">—</b></div>
+        <div class="weather-tile"><span class="label">{{ t('weather.dew_point') }}</span><b id="tileDp">—</b></div>
+        <div class="weather-tile"><span class="label">{{ t('weather.wind') }}</span><b id="tileWind">—</b></div>
+        <div class="weather-tile"><span class="label">{{ t('weather.pressure') }}</span><b id="tilePress">—</b></div>
+        <div class="weather-tile"><span class="label">{{ t('weather.clouds') }} / {{ t('weather.precip') }}</span><b id="tileClouds">—</b></div>
+        <div class="weather-tile"><span class="label">{{ t('weather.sunrise_sunset') }}</span><b id="tileSun">—</b></div>
+    </div>
+
+    <div class="weather-verdict neutral" id="ventVerdictBox" hidden></div>
+</section>
+
+<!-- UNIFIED TIMELINE: 5-MIN FACT -> FORECAST (ECHARTS) -->
+<section class="card stack">
+    <div class="card-head">
+        <div class="card-title">{{ t('weather.timeline_title') }}</div>
+        <button type="button" id="resetWeatherZoomBtn" class="graph-chip">{{ t('graphs.reset_zoom') }}</button>
+    </div>
+
+    <div class="graph-presets" id="weatherPeriodTabs">
+        <button type="button" class="graph-chip{% if payload.bounds.period == '24h' %} active{% endif %}" data-wperiod="24h">{{ t('graphs.preset_24h') }}</button>
+        <button type="button" class="graph-chip{% if payload.bounds.period == 'day' %} active{% endif %}" data-wperiod="day">{{ t('graphs.preset_day') }}</button>
+        <button type="button" class="graph-chip{% if payload.bounds.period == 'week' %} active{% endif %}" data-wperiod="week">{{ t('graphs.preset_week') }}</button>
+        <button type="button" class="graph-chip{% if payload.bounds.period == 'month' %} active{% endif %}" data-wperiod="month">{{ t('graphs.preset_month') }}</button>
+    </div>
+
+    <form class="fields" id="weatherRangeForm">
+        <div class="field">
+            <label class="label" for="w_date_from">{{ t('graphs.date_from') }}</label>
+            <input type="date" id="w_date_from" class="inp" value="{{ payload.bounds.date_from }}">
+        </div>
+        <div class="field">
+            <label class="label" for="w_date_to">{{ t('graphs.date_to') }}</label>
+            <input type="date" id="w_date_to" class="inp" value="{{ payload.bounds.date_to }}">
+        </div>
+    </form>
+
+    <div class="field">
+        <span class="label">{{ t('weather.step_label') }}</span>
+        <div class="weather-steps" id="weatherStepTabs">
+            <button type="button" class="graph-chip{% if payload.step == '5m' %} active{% endif %}" data-wstep="5m">{{ t('weather.step_5m') }}</button>
+            <button type="button" class="graph-chip{% if payload.step == '15m' %} active{% endif %}" data-wstep="15m">{{ t('weather.step_15m') }}</button>
+            <button type="button" class="graph-chip{% if payload.step == '1h' %} active{% endif %}" data-wstep="1h">{{ t('weather.step_1h') }}</button>
+            <button type="button" class="graph-chip{% if payload.step == '1d' %} active{% endif %}" data-wstep="1d">{{ t('weather.step_1d') }}</button>
+        </div>
+    </div>
+
+    <div class="graph-chips" id="weatherLayerTabs">
+        <button type="button" class="graph-chip active" data-wlayer="temp">{{ t('weather.layer_temp') }}</button>
+        <button type="button" class="graph-chip" data-wlayer="humidity">{{ t('weather.layer_humidity') }}</button>
+        <button type="button" class="graph-chip" data-wlayer="precip">{{ t('weather.layer_precip') }}</button>
+        <button type="button" class="graph-chip" data-wlayer="wind">{{ t('weather.layer_wind') }}</button>
+        <button type="button" class="graph-chip" data-wlayer="pressure">{{ t('weather.layer_pressure') }}</button>
+    </div>
+
+    <div class="graph-chips" id="weatherOverlayToggles">
+        <button type="button" class="graph-chip active" id="toggleSensor1Btn">{{ t('weather.toggle_sensor1') }}</button>
+        <button type="button" class="graph-chip active" id="toggleSpreadBtn">{{ t('weather.toggle_spread') }}</button>
+        <button type="button" class="graph-chip active" id="toggleEventsBtn">{{ t('weather.toggle_events') }}</button>
+    </div>
+
+    <div id="weatherChartEmpty" class="empty label" hidden>{{ t('graphs.no_data') }}</div>
+    <div id="weatherChartCanvas" class="graph-canvas"></div>
+</section>
+
+<!-- 7-DAY FORECAST ACCORDION -->
+<section class="card stack">
+    <div class="card-head">
+        <div class="card-title">{{ t('weather.daily_title') }}</div>
+        <span class="label">{{ t('weather.daily_hint') }}</span>
+    </div>
+    <div class="weather-day-list" id="dailyList"></div>
+</section>
+
+<!-- HISTORY STATS & RECENT TABLE -->
+<section class="card stack">
+    <div class="card-title">{{ t('weather.history_title') }}</div>
+    <div class="stats" id="historyStatsGrid">
+        <div class="stat"><span class="label">{{ t('weather.stat_points') }}</span><b id="stRawCount">—</b></div>
+        <div class="stat"><span class="label">{{ t('weather.stat_t_minmax') }}</span><b id="stTMinMax">—</b></div>
+        <div class="stat"><span class="label">{{ t('weather.stat_t_avg') }}</span><b id="stTAvg">—</b></div>
+        <div class="stat"><span class="label">{{ t('weather.stat_ah_range') }}</span><b id="stAhRange">—</b></div>
+    </div>
+    <div class="cal-meta" id="historyProviderTags"></div>
+    <div class="label" id="stBiasLine" hidden></div>
+
+    <div class="card-head">
+        <div class="card-title history">{{ t('weather.recent_history') }}</div>
+    </div>
+    <div id="historyEmpty" class="empty label" hidden>{{ t('weather.no_history') }}</div>
+    <table class="t wt" id="historyTable">
+        <thead>
+            <tr>
+                <th>{{ t('weather.col_time') }}</th>
+                <th>{{ t('weather.col_site') }}</th>
+                <th>{{ t('weather.col_sensor1') }}</th>
+                <th>{{ t('weather.col_source') }}</th>
+            </tr>
+        </thead>
+        <tbody id="historyTbody"></tbody>
+    </table>
+</section>
+
+<!-- BOTTOM: PERMANENT CYCLE WEATHER PROVIDER SETTING -->
+<section class="card stack cycle-card">
+    <div class="card-head">
+        <div class="card-title">{{ t('weather.cycle_title') }}</div>
+        <span class="cal-pill ok">{{ payload.cycle_provider }}</span>
+    </div>
+    <p class="label">{{ t('weather.cycle_desc') }}</p>
+    <form method="post" action="/api/weather/set-cycle-provider" class="stack">
+        <div class="field">
+            <label class="label" for="cycle_site_select">{{ t('weather.cycle_current') }} <b>{{ payload.cycle_provider }}</b></label>
+            <select id="cycle_site_select" name="site_weather" class="inp">
+                {% for p in payload.providers %}
+                <option value="{{ p.id }}"{% if p.id == payload.cycle_provider %} selected{% endif %}{% if not p.has_key %} disabled{% endif %}>
+                    {{ p.label }} ({{ p.granularity }}){% if not p.has_key %} — {{ t('weather.no_key_badge') }}{% endif %}
+                </option>
+                {% endfor %}
+            </select>
+        </div>
+        <button type="submit" class="btn btn-start">{{ t('weather.cycle_save_btn') }}</button>
+    </form>
+</section>
+
+{% endblock %}
+
+{% block scripts %}
+<script src="/static/js/echarts.min.js"></script>
+<script type="application/json" id="weatherInitData">{{ payload | tojson }}</script>
+<script type="application/json" id="weatherI18n">{{ {
+    'cache_badge': t('weather.cache_badge'),
+    'live_badge': t('weather.live_badge'),
+    'cycle_current': t('weather.cycle_current'),
+    'feels_like': t('weather.feels_like'),
+    'wind_gust': t('weather.wind_gust'),
+    'vent_dry_yes': t('weather.vent_dry_yes'),
+    'vent_dry_no': t('weather.vent_dry_no'),
+    'legend_fact': t('weather.legend_fact'),
+    'legend_forecast': t('weather.legend_forecast'),
+    'legend_now': t('weather.legend_now'),
+    'legend_indoor_ah': t('weather.legend_indoor_ah'),
+    'toggle_sensor1': t('weather.toggle_sensor1'),
+    'toggle_spread': t('weather.toggle_spread'),
+    'legend_vent': t('graphs.legend_vent'),
+    'legend_heat': t('graphs.legend_heat'),
+    'est_gas': t('weather.est_gas'),
+    'stat_bias': t('weather.stat_bias'),
+    'providers_seen': t('weather.providers_seen'),
+    'unit_gm3': t('unit.gm3'),
+    'cond': {
+        'clear': t('weather.cond_clear'),
+        'partly_cloudy': t('weather.cond_partly_cloudy'),
+        'cloudy': t('weather.cond_cloudy'),
+        'fog': t('weather.cond_fog'),
+        'drizzle': t('weather.cond_drizzle'),
+        'rain': t('weather.cond_rain'),
+        'snow': t('weather.cond_snow'),
+        'thunder': t('weather.cond_thunder')
+    },
+    'days': [t('day.0'), t('day.1'), t('day.2'), t('day.3'), t('day.4'), t('day.5'), t('day.6')]
+} | tojson }}</script>
+<script>
+(function () {
+    let DATA = JSON.parse(document.getElementById('weatherInitData').textContent);
+    const I18N = JSON.parse(document.getElementById('weatherI18n').textContent);
+
+    const state = {
+        viewProvider: DATA.view_provider,
+        period: DATA.bounds.period,
+        dateFrom: DATA.bounds.date_from,
+        dateTo: DATA.bounds.date_to,
+        step: DATA.step,
+        layer: 'temp',
+        showSensor1: true,
+        showSpread: true,
+        showEvents: true,
+        openDay: null
+    };
+
+    const chartEl = document.getElementById('weatherChartCanvas');
+    const chartEmptyEl = document.getElementById('weatherChartEmpty');
+    let chart = null;
+
+    function condSvg(cond, isDay) {
+        const sun = '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>';
+        const moon = '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>';
+        const cloud = '<path d="M17.5 18H7a4 4 0 0 1-.5-7.97A5.5 5.5 0 0 1 17.2 8.2 3.8 3.8 0 0 1 17.5 18z"/>';
+        if (cond === 'clear') return `<svg viewBox="0 0 24 24">${isDay === false ? moon : sun}</svg>`;
+        if (cond === 'partly_cloudy') return `<svg viewBox="0 0 24 24"><circle cx="8" cy="8" r="3"/><path d="M18 19H9a3.5 3.5 0 0 1-.3-6.98A4.5 4.5 0 0 1 17.4 11a3.2 3.2 0 0 1 .6 8z"/></svg>`;
+        if (cond === 'fog') return `<svg viewBox="0 0 24 24"><path d="M4 10h16M3 14h18M5 18h14"/></svg>`;
+        if (cond === 'drizzle' || cond === 'rain') return `<svg viewBox="0 0 24 24">${cloud}<path d="M8 20v2M12 20v2M16 20v2"/></svg>`;
+        if (cond === 'snow') return `<svg viewBox="0 0 24 24">${cloud}<circle cx="8" cy="21" r=".6"/><circle cx="12" cy="21" r=".6"/><circle cx="16" cy="21" r=".6"/></svg>`;
+        if (cond === 'thunder') return `<svg viewBox="0 0 24 24">${cloud}<path d="M13 18l-2 4h3l-2 3"/></svg>`;
+        return `<svg viewBox="0 0 24 24">${cloud}</svg>`;
+    }
+
+    function windArrow(deg) {
+        if (deg === null || deg === undefined) return '';
+        const arrows = ['↓', '↙', '←', '↖', '↑', '↗', '→', '↘'];
+        return arrows[Math.round(((deg % 360) / 45)) % 8];
+    }
+
+    function fmtNum(v, unit, dec) {
+        if (v === null || v === undefined) return '—';
+        const d = dec === undefined ? 1 : dec;
+        return Number(v).toFixed(d) + (unit ? ' ' + unit : '');
+    }
+
+    function renderAll() {
+        renderErrorAndBadges();
+        renderCurrentCard();
+        renderDailyList();
+        renderHistorySection();
+        renderChart();
+    }
+
+    function renderErrorAndBadges() {
+        const errBox = document.getElementById('weatherError');
+        const errText = document.getElementById('weatherErrorText');
+        const msg = DATA.forecast_error || '';
+        errText.textContent = msg;
+        errBox.hidden = !msg;
+
+        document.querySelectorAll('[data-view-provider]').forEach((btn) => {
+            btn.classList.toggle('active', btn.dataset.viewProvider === DATA.view_provider);
+        });
+
+        const fresh = document.getElementById('freshnessBadge');
+        const base = DATA.forecast_from_cache ? I18N.cache_badge : I18N.live_badge;
+        const tsPart = DATA.forecast_fetched_at ? ' · ' + DATA.forecast_fetched_at.slice(11, 16) : '';
+        fresh.textContent = base + tsPart;
+    }
+
+    function renderCurrentCard() {
+        const c = DATA.current;
+        const h = DATA.house || {};
+        document.getElementById('currentTsLabel').textContent = c && c.timestamp ? c.timestamp : '—';
+        document.getElementById('currentIconBox').innerHTML = c ? condSvg(c.condition, c.is_day) : condSvg('cloudy', true);
+        document.getElementById('curTempBig').textContent = c && c.temp !== null && c.temp !== undefined ? fmtNum(c.temp, '°C', 1) : '—';
+
+        if (c) {
+            let sub = I18N.cond[c.condition] || c.condition || '';
+            if (c.feels_like !== null && c.feels_like !== undefined) {
+                sub += ' · ' + I18N.feels_like + ' ' + fmtNum(c.feels_like, '°C', 1);
+            }
+            document.getElementById('curCondSub').textContent = sub;
+        } else {
+            document.getElementById('curCondSub').textContent = '—';
+        }
+
+        document.getElementById('curStreetVal').textContent = fmtNum(h.street_temp, '°C', 1);
+        const dtSpan = document.getElementById('curDeltaT');
+        if (c && c.delta_vs_street_temp !== null && c.delta_vs_street_temp !== undefined) {
+            const sign = c.delta_vs_street_temp > 0 ? '+' : '';
+            dtSpan.textContent = `(Δ ${sign}${Number(c.delta_vs_street_temp).toFixed(1)}°)`;
+        } else {
+            dtSpan.textContent = '';
+        }
+
+        document.getElementById('tileHum').textContent = c ? `${fmtNum(c.humi, '%', 0)} / ${fmtNum(c.a_humi, I18N.unit_gm3, 2)}` : '—';
+        document.getElementById('tileDp').textContent = c ? fmtNum(c.dew_point, '°C', 1) : '—';
+
+        let windTxt = '—';
+        if (c && c.wind_speed !== null && c.wind_speed !== undefined) {
+            windTxt = `${windArrow(c.wind_deg)} ${Number(c.wind_speed).toFixed(1)} m/s`;
+            if (c.wind_gust !== null && c.wind_gust !== undefined) windTxt += ` (${Number(c.wind_gust).toFixed(1)})`;
+        }
+        document.getElementById('tileWind').textContent = windTxt;
+        document.getElementById('tilePress').textContent = c && c.pressure_hpa ? `${Math.round(c.pressure_hpa)} hPa` : '—';
+        document.getElementById('tileClouds').textContent = c ? `${c.cloud_cover !== null && c.cloud_cover !== undefined ? Math.round(c.cloud_cover) + '%' : '—'} / ${c.precip !== null && c.precip !== undefined ? Number(c.precip).toFixed(1) + ' mm' : '0'}` : '—';
+        document.getElementById('tileSun').textContent = (c && (c.sunrise || c.sunset)) ? `${c.sunrise || '—'} / ${c.sunset || '—'}` : '—';
+
+        const verdictEl = document.getElementById('ventVerdictBox');
+        if (c && c.vent_ah_diff !== null && c.vent_ah_diff !== undefined) {
+            verdictEl.hidden = false;
+            const diffStr = Math.abs(Number(c.vent_ah_diff)).toFixed(2);
+            if (c.can_vent_dry) {
+                verdictEl.className = 'weather-verdict ok';
+                verdictEl.textContent = I18N.vent_dry_yes.replace('{diff}', diffStr);
+            } else {
+                verdictEl.className = 'weather-verdict neutral';
+                const signed = (c.vent_ah_diff > 0 ? '+' : '') + Number(c.vent_ah_diff).toFixed(2);
+                verdictEl.textContent = I18N.vent_dry_no.replace('{diff}', signed);
+            }
+        } else {
+            verdictEl.hidden = true;
+        }
+    }
+
+    function dayLabel(dateStr) {
+        if (!dateStr) return '—';
+        const d = new Date(dateStr + 'T12:00:00');
+        const idx = (d.getDay() + 6) % 7;
+        return `${I18N.days[idx]} ${dateStr.slice(8, 10)}.${dateStr.slice(5, 7)}`;
+    }
+
+    function renderDailyList() {
+        const listEl = document.getElementById('dailyList');
+        const daily = DATA.daily || [];
+        if (!daily.length) {
+            listEl.innerHTML = '<div class="empty label">—</div>';
+            return;
+        }
+        listEl.innerHTML = daily.map((d, idx) => {
+            const isOpen = state.openDay === d.date;
+            const pTxt = d.precip_sum > 0.1
+                ? `${Number(d.precip_sum).toFixed(1)}mm`
+                : (d.precip_prob_max !== null && d.precip_prob_max !== undefined ? `${Math.round(d.precip_prob_max)}%` : '');
+            const rightBadge = (d.est_gas_m3 !== null && d.est_gas_m3 !== undefined)
+                ? `<span class="weather-day-gas">${I18N.est_gas.replace('{m3}', Number(d.est_gas_m3).toFixed(1))}</span>`
+                : (pTxt ? `<span class="label">${pTxt}</span>` : '');
+
+            let hoursHtml = '';
+            if (isOpen && d.hours && d.hours.length) {
+                hoursHtml = '<div class="weather-day-hours"><div class="weather-hours-strip">' +
+                    d.hours.map((h) => {
+                        const cls = h.can_vent_dry ? 'weather-hour-cell dry' : 'weather-hour-cell';
+                        const pr = h.precip > 0 ? `${Number(h.precip).toFixed(1)}mm` : `${h.humi !== null ? Math.round(h.humi) + '%' : ''}`;
+                        return `<div class="${cls}">` +
+                            `<div class="label">${h.timestamp.slice(11, 16)}</div>` +
+                            `<div><b>${fmtNum(h.temp, '°', 0)}</b></div>` +
+                            `<div class="label">${pr}</div>` +
+                            `</div>`;
+                    }).join('') +
+                    '</div></div>';
+            }
+
+            return `<div class="weather-day-item">` +
+                `<button type="button" class="weather-day-btn" data-day="${d.date}">` +
+                    `<span>${dayLabel(d.date)}</span>` +
+                    `<span class="weather-scene" style="width:1.6rem;height:1.6rem;border:0;background:none">${condSvg(d.condition, true)}</span>` +
+                    `<span class="text-blue">${fmtNum(d.temp_min, '°', 0)}</span>` +
+                    `<span class="weather-day-bar-wrap"><span class="weather-day-bar" style="left:${d.bar_left_pct}%;width:${d.bar_width_pct}%"></span></span>` +
+                    `<span class="text-red" style="text-align:right">${fmtNum(d.temp_max, '°', 0)}</span>` +
+                    `<span style="text-align:right">${rightBadge}</span>` +
+                `</button>` +
+                hoursHtml +
+            `</div>`;
+        }).join('');
+
+        listEl.querySelectorAll('[data-day]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                state.openDay = state.openDay === btn.dataset.day ? null : btn.dataset.day;
+                renderDailyList();
+            });
+        });
+    }
+
+    function renderHistorySection() {
+        const st = DATA.stats || {};
+        document.getElementById('stRawCount').textContent = st.raw_count !== undefined ? String(st.raw_count) : '0';
+        document.getElementById('stTMinMax').textContent = (st.t_min !== null && st.t_max !== null) ? `${st.t_min} / ${st.t_max} °C` : '—';
+        document.getElementById('stTAvg').textContent = st.t_avg !== null && st.t_avg !== undefined ? `${st.t_avg} °C` : '—';
+        document.getElementById('stAhRange').textContent = (st.ah_min !== null && st.ah_max !== null) ? `${st.ah_min} .. ${st.ah_max}` : '—';
+
+        const tagsEl = document.getElementById('historyProviderTags');
+        const pCounts = st.provider_counts || [];
+        tagsEl.innerHTML = pCounts.map((pc) => `<span class="cal-pill">${pc.name}: ${pc.count}</span>`).join('');
+
+        const biasEl = document.getElementById('stBiasLine');
+        if (st.bias_vs_sensor !== null && st.bias_vs_sensor !== undefined) {
+            biasEl.hidden = false;
+            const sign = st.bias_vs_sensor > 0 ? '+' : '';
+            biasEl.textContent = `${I18N.stat_bias}: ${sign}${st.bias_vs_sensor} °C (${st.bias_pairs})`;
+        } else {
+            biasEl.hidden = true;
+        }
+
+        const rows = DATA.recent_rows || [];
+        const tbody = document.getElementById('historyTbody');
+        const emptyEl = document.getElementById('historyEmpty');
+        const tableEl = document.getElementById('historyTable');
+        if (!rows.length) {
+            emptyEl.hidden = false;
+            tableEl.hidden = true;
+            tbody.innerHTML = '';
+            return;
+        }
+        emptyEl.hidden = true;
+        tableEl.hidden = false;
+        tbody.innerHTML = rows.slice(0, 24).map((r) => {
+            const siteTxt = r.site_temp !== null ? `${r.site_temp}° / ${r.site_humi !== null ? r.site_humi + '%' : '—'}` : '—';
+            const s1Txt = r.sensor_temp !== null ? `${r.sensor_temp}° / ${r.sensor_humi !== null ? r.sensor_humi + '%' : '—'}` : '—';
+            return `<tr>` +
+                `<td>${r.timestamp.slice(5, 16)}</td>` +
+                `<td>${siteTxt}</td>` +
+                `<td>${s1Txt}</td>` +
+                `<td class="label">${r.name_site || '—'}</td>` +
+            `</tr>`;
+        }).join('');
+    }
+
+    function buildChartOption() {
+        const hist = DATA.history || [];
+        const fc = DATA.forecast_series || [];
+        const house = DATA.house || {};
+        const dark = document.documentElement.getAttribute('data-theme') !== 'light'
+            && !(document.documentElement.getAttribute('data-theme') === null && window.matchMedia('(prefers-color-scheme: light)').matches);
+
+        const textColor = dark ? '#e9e6ff' : '#1c1a3a';
+        const gridColor = dark ? '#2f2c58' : '#d6d3ec';
+        const bgColor = dark ? '#1c1a3a' : '#ffffff';
+
+        // Unify timeline points: [timestamp_ms, value]
+        const toTs = (s) => new Date(s.replace(' ', 'T')).getTime();
+        const nowMs = toTs(DATA.now_ts);
+
+        const series = [];
+        const layer = state.layer;
+
+        // History fact line
+        const histSitePts = [];
+        const histSensorPts = [];
+        const spreadLowPts = [];
+        const spreadBandPts = [];
+
+        hist.forEach((r) => {
+            const x = toTs(r.timestamp);
+            if (layer === 'temp') {
+                if (r.site_temp !== null) histSitePts.push([x, r.site_temp]);
+                if (r.sensor_temp !== null) histSensorPts.push([x, r.sensor_temp]);
+                if (state.step !== '5m' && r.site_temp_min !== null && r.site_temp_max !== null) {
+                    spreadLowPts.push([x, r.site_temp_min]);
+                    spreadBandPts.push([x, Number((r.site_temp_max - r.site_temp_min).toFixed(2))]);
+                }
+            } else if (layer === 'humidity') {
+                if (r.site_ah !== null) histSitePts.push([x, r.site_ah]);
+                if (r.sensor_ah !== null) histSensorPts.push([x, r.sensor_ah]);
+            }
+        });
+
+        // Connect last fact point seamlessly to forecast first point if close
+        const fcPts = [];
+        const fcSecondaryPts = [];
+        const fcThirdPts = [];
+        fc.forEach((p) => {
+            const x = toTs(p.timestamp);
+            if (layer === 'temp') {
+                if (p.temp !== null) fcPts.push([x, p.temp]);
+                if (p.feels_like !== null) fcSecondaryPts.push([x, p.feels_like]);
+            } else if (layer === 'humidity') {
+                if (p.a_humi !== null) fcPts.push([x, p.a_humi]);
+                if (p.humi !== null) fcSecondaryPts.push([x, p.humi]);
+            } else if (layer === 'precip') {
+                fcPts.push([x, p.precip || 0]);
+                if (p.precip_prob !== null && p.precip_prob !== undefined) fcSecondaryPts.push([x, p.precip_prob]);
+            } else if (layer === 'wind') {
+                if (p.wind_speed !== null) fcPts.push([x, p.wind_speed]);
+                if (p.wind_gust !== null) fcSecondaryPts.push([x, p.wind_gust]);
+            } else if (layer === 'pressure') {
+                if (p.pressure_hpa !== null) fcPts.push([x, p.pressure_hpa]);
+            }
+        });
+
+        const markAreaData = [];
+        if (state.showEvents && (layer === 'temp' || layer === 'humidity')) {
+            (DATA.heat_spans || []).forEach(([s, e]) => {
+                markAreaData.push([{ xAxis: toTs(s), itemStyle: { color: 'rgba(230, 126, 34, 0.14)' } }, { xAxis: toTs(e) }]);
+            });
+            (DATA.vent_spans || []).forEach(([s, e]) => {
+                markAreaData.push([{ xAxis: toTs(s), itemStyle: { color: 'rgba(52, 152, 219, 0.16)' } }, { xAxis: toTs(e) }]);
+            });
+        }
+
+        if (layer === 'temp' || layer === 'humidity') {
+            if (state.showSpread && spreadLowPts.length && layer === 'temp') {
+                series.push({
+                    name: '_spread_base',
+                    type: 'line',
+                    data: spreadLowPts,
+                    lineStyle: { opacity: 0 },
+                    stack: 'spread',
+                    symbol: 'none',
+                    silent: true
+                });
+                series.push({
+                    name: I18N.toggle_spread,
+                    type: 'line',
+                    data: spreadBandPts,
+                    lineStyle: { opacity: 0 },
+                    areaStyle: { color: 'rgba(111, 168, 255, 0.20)' },
+                    stack: 'spread',
+                    symbol: 'none',
+                    silent: true
+                });
+            }
+
+            series.push({
+                name: I18N.legend_fact,
+                type: 'line',
+                data: histSitePts,
+                smooth: false,
+                symbol: state.step === '5m' ? 'none' : 'circle',
+                symbolSize: 4,
+                lineStyle: { width: 2.2, color: '#3fcf8e' },
+                itemStyle: { color: '#3fcf8e' },
+                markLine: {
+                    silent: true,
+                    symbol: 'none',
+                    lineStyle: { color: '#cfc9ff', type: 'dashed', width: 1.5 },
+                    label: { formatter: I18N.legend_now, color: textColor },
+                    data: [{ xAxis: nowMs }]
+                },
+                markArea: markAreaData.length ? { silent: true, data: markAreaData } : undefined
+            });
+
+            if (state.showSensor1 && histSensorPts.length) {
+                series.push({
+                    name: I18N.toggle_sensor1,
+                    type: 'line',
+                    data: histSensorPts,
+                    smooth: false,
+                    symbol: 'none',
+                    lineStyle: { width: 1.5, type: 'dotted', color: '#6fa8ff' },
+                    itemStyle: { color: '#6fa8ff' }
+                });
+            }
+
+            const fcSeriesObj = {
+                name: I18N.legend_forecast,
+                type: 'line',
+                data: fcPts,
+                smooth: 0.25,
+                symbol: 'none',
+                lineStyle: { width: 2.2, type: 'dashed', color: '#ffb36b' },
+                itemStyle: { color: '#ffb36b' }
+            };
+            if (layer === 'humidity' && house.indoor_ah !== null && house.indoor_ah !== undefined) {
+                fcSeriesObj.markLine = {
+                    silent: true,
+                    symbol: 'none',
+                    lineStyle: { color: '#ff7a8c', type: 'dotted', width: 1.5 },
+                    label: { formatter: `${I18N.legend_indoor_ah}: ${house.indoor_ah}` },
+                    data: [{ yAxis: house.indoor_ah }]
+                };
+            }
+            series.push(fcSeriesObj);
+
+            if (layer === 'temp' && fcSecondaryPts.length) {
+                series.push({
+                    name: I18N.feels_like,
+                    type: 'line',
+                    data: fcSecondaryPts,
+                    smooth: 0.25,
+                    symbol: 'none',
+                    lineStyle: { width: 1.3, type: 'dotted', color: '#9a95c8' },
+                    itemStyle: { color: '#9a95c8' }
+                });
+            }
+            if (layer === 'humidity' && fcSecondaryPts.length) {
+                series.push({
+                    name: 'RH %',
+                    type: 'line',
+                    yAxisIndex: 1,
+                    data: fcSecondaryPts,
+                    smooth: 0.25,
+                    symbol: 'none',
+                    lineStyle: { width: 1.4, color: '#6fa8ff' },
+                    itemStyle: { color: '#6fa8ff' }
+                });
+            }
+        } else if (layer === 'precip') {
+            series.push({
+                name: 'mm',
+                type: 'bar',
+                data: fcPts,
+                itemStyle: { color: '#3498db' }
+            });
+            if (fcSecondaryPts.length) {
+                series.push({
+                    name: '%',
+                    type: 'line',
+                    yAxisIndex: 1,
+                    data: fcSecondaryPts,
+                    smooth: 0.2,
+                    symbol: 'none',
+                    lineStyle: { width: 1.6, color: '#9b59b6' },
+                    itemStyle: { color: '#9b59b6' }
+                });
+            }
+        } else if (layer === 'wind') {
+            series.push({
+                name: 'm/s',
+                type: 'line',
+                data: fcPts,
+                smooth: 0.2,
+                symbol: 'none',
+                lineStyle: { width: 2, color: '#3fcf8e' },
+                itemStyle: { color: '#3fcf8e' }
+            });
+            if (fcSecondaryPts.length) {
+                series.push({
+                    name: I18N.wind_gust,
+                    type: 'line',
+                    data: fcSecondaryPts,
+                    smooth: 0.2,
+                    symbol: 'none',
+                    lineStyle: { width: 1.4, type: 'dashed', color: '#ffb36b' },
+                    itemStyle: { color: '#ffb36b' }
+                });
+            }
+        } else if (layer === 'pressure') {
+            series.push({
+                name: 'hPa',
+                type: 'line',
+                data: fcPts,
+                smooth: 0.25,
+                symbol: 'none',
+                lineStyle: { width: 2, color: '#cfc9ff' },
+                itemStyle: { color: '#cfc9ff' }
+            });
+        }
+
+        const hasPoints = series.some((s) => s.data && s.data.length > 0);
+        if (!hasPoints) return null;
+
+        const yAxes = [{
+            type: 'value',
+            scale: true,
+            axisLabel: { color: textColor, fontSize: 10 },
+            splitLine: { lineStyle: { color: gridColor, opacity: 0.4 } }
+        }];
+        if ((layer === 'humidity' || layer === 'precip') && fcSecondaryPts.length) {
+            yAxes.push({
+                type: 'value',
+                min: 0,
+                max: 100,
+                axisLabel: { color: textColor, fontSize: 10, formatter: '{value}%' },
+                splitLine: { show: false }
+            });
+        }
+
+        return {
+            backgroundColor: bgColor,
+            tooltip: {
+                trigger: 'axis',
+                axisPointer: { type: 'cross' }
+            },
+            legend: {
+                top: 2,
+                textStyle: { color: textColor, fontSize: 10 },
+                data: series.filter((s) => !s.name.startsWith('_')).map((s) => s.name)
+            },
+            grid: { left: 38, right: yAxes.length > 1 ? 38 : 14, top: 30, bottom: 48 },
+            xAxis: {
+                type: 'time',
+                axisLabel: { color: textColor, fontSize: 10 },
+                splitLine: { show: false }
+            },
+            yAxis: yAxes,
+            dataZoom: [
+                { type: 'inside', xAxisIndex: 0 },
+                { type: 'slider', xAxisIndex: 0, height: 18, bottom: 6, textStyle: { color: textColor } }
+            ],
+            series: series
+        };
+    }
+
+    function renderChart() {
+        const opt = buildChartOption();
+        if (!opt || typeof echarts === 'undefined') {
+            chartEl.hidden = true;
+            chartEmptyEl.hidden = false;
+            return;
+        }
+        chartEl.hidden = false;
+        chartEmptyEl.hidden = true;
+        if (!chart) chart = echarts.init(chartEl);
+        chart.setOption(opt, true);
+    }
+
+    async function fetchAndUpdate(forceRefresh) {
+        const params = new URLSearchParams({
+            provider: state.viewProvider,
+            period: state.period,
+            date_from: state.dateFrom,
+            date_to: state.dateTo,
+            step: state.step,
+            refresh: forceRefresh ? '1' : '0'
+        });
+        try {
+            const resp = await fetch('/api/weather/data?' + params.toString(), { headers: { 'Accept': 'application/json' } });
+            if (!resp.ok) throw new Error('HTTP ' + resp.status);
+            DATA = await resp.json();
+            state.dateFrom = DATA.bounds.date_from;
+            state.dateTo = DATA.bounds.date_to;
+            state.period = DATA.bounds.period;
+            state.step = DATA.step;
+            document.getElementById('w_date_from').value = state.dateFrom;
+            document.getElementById('w_date_to').value = state.dateTo;
+            syncControlButtons();
+            renderAll();
+        } catch (err) {
+            const errBox = document.getElementById('weatherError');
+            document.getElementById('weatherErrorText').textContent = String(err);
+            errBox.hidden = false;
+        }
+    }
+
+    function syncControlButtons() {
+        document.querySelectorAll('[data-wperiod]').forEach((b) => b.classList.toggle('active', b.dataset.wperiod === state.period));
+        document.querySelectorAll('[data-wstep]').forEach((b) => b.classList.toggle('active', b.dataset.wstep === state.step));
+        document.querySelectorAll('[data-wlayer]').forEach((b) => b.classList.toggle('active', b.dataset.wlayer === state.layer));
+        document.getElementById('toggleSensor1Btn').classList.toggle('active', state.showSensor1);
+        document.getElementById('toggleSpreadBtn').classList.toggle('active', state.showSpread);
+        document.getElementById('toggleEventsBtn').classList.toggle('active', state.showEvents);
+    }
+
+    document.querySelectorAll('[data-view-provider]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            state.viewProvider = btn.dataset.viewProvider;
+            fetchAndUpdate(false);
+        });
+    });
+
+    document.getElementById('refreshForecastBtn').addEventListener('click', () => fetchAndUpdate(true));
+
+    document.querySelectorAll('[data-wperiod]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            state.period = btn.dataset.wperiod;
+            state.dateFrom = '';
+            state.dateTo = '';
+            if (state.period === '24h' || state.period === 'day') state.step = '5m';
+            else if (state.period === 'week') state.step = '1h';
+            else if (state.period === 'month') state.step = '1d';
+            fetchAndUpdate(false);
+        });
+    });
+
+    ['w_date_from', 'w_date_to'].forEach((id) => {
+        document.getElementById(id).addEventListener('change', () => {
+            state.dateFrom = document.getElementById('w_date_from').value;
+            state.dateTo = document.getElementById('w_date_to').value;
+            state.period = 'custom';
+            fetchAndUpdate(false);
+        });
+    });
+
+    document.querySelectorAll('[data-wstep]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            state.step = btn.dataset.wstep;
+            fetchAndUpdate(false);
+        });
+    });
+
+    document.querySelectorAll('[data-wlayer]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            state.layer = btn.dataset.wlayer;
+            syncControlButtons();
+            renderChart();
+        });
+    });
+
+    document.getElementById('toggleSensor1Btn').addEventListener('click', () => {
+        state.showSensor1 = !state.showSensor1;
+        syncControlButtons();
+        renderChart();
+    });
+    document.getElementById('toggleSpreadBtn').addEventListener('click', () => {
+        state.showSpread = !state.showSpread;
+        syncControlButtons();
+        renderChart();
+    });
+    document.getElementById('toggleEventsBtn').addEventListener('click', () => {
+        state.showEvents = !state.showEvents;
+        syncControlButtons();
+        renderChart();
+    });
+
+    document.getElementById('resetWeatherZoomBtn').addEventListener('click', () => {
+        if (chart) chart.dispatchAction({ type: 'dataZoom', start: 0, end: 100 });
+    });
+
+    window.addEventListener('resize', () => { if (chart) chart.resize(); });
+
+    syncControlButtons();
+    renderAll();
+})();
+</script>
+{% endblock %}

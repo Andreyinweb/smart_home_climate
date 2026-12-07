@@ -121,12 +121,22 @@ async def init_settings_table(log_to_api: bool = False) -> None:
     Ensure settings_table row id=1 exists and has no NULL fields.
     Missing fields in an existing row are backfilled from config.settings.
     """
+    await crud.add_columns(
+        "settings_table",
+        {"site_weather": "TEXT DEFAULT 'MET_NO'"},
+        log_to_api=log_to_api,
+    )
     rows = await crud.get("settings_table", pk=1, log_to_api=log_to_api)
 
     programmer_mode_val = (
         settings.programmer_mode.value
         if hasattr(settings.programmer_mode, "value")
         else settings.programmer_mode
+    )
+    site_weather_val = (
+        settings.site_weather.value
+        if hasattr(settings.site_weather, "value")
+        else str(settings.site_weather)
     )
 
     default_data = {
@@ -149,6 +159,7 @@ async def init_settings_table(log_to_api: bool = False) -> None:
         "programmer_mode": programmer_mode_val,
         "humidity_programmer": bool(settings.humidity_programmer),
         "language": settings.app_language,
+        "site_weather": site_weather_val,
     }
 
     if not rows:
@@ -161,6 +172,7 @@ async def init_settings_table(log_to_api: bool = False) -> None:
         missing = [k for k in default_data if data.get(k) is None]
         if not missing:
             set_current_language(data.get("language"))
+            _sync_runtime_weather_provider(data.get("site_weather"))
             await sync_street_sensor_name(data.get("language") or "", log_to_api=log_to_api)
             work_log.info(
                 "[DB Init] Table 'settings_table' already has all settings populated (id=1)."
@@ -178,10 +190,20 @@ async def init_settings_table(log_to_api: bool = False) -> None:
         > 0
     ):
         set_current_language(data.get("language"))
+        _sync_runtime_weather_provider(data.get("site_weather"))
         await sync_street_sensor_name(data.get("language") or "", log_to_api=log_to_api)
         work_log.info(f"[DB Init] {action_ok} of 'settings_table' completed.")
     else:
         work_log.error(f"[DB Init] Error while {action_err} 'settings_table'.")
+
+
+def _sync_runtime_weather_provider(raw_provider: Any) -> None:
+    """Keep config.settings.site_weather aligned with settings_table if valid."""
+    from app.core.config import WeatherProvider
+
+    val = str(raw_provider or "").strip().upper()
+    if val in {p.value for p in WeatherProvider}:
+        settings.site_weather = WeatherProvider(val)
 
 
 async def init_programmer_const_table(log_to_api: bool = False) -> None:

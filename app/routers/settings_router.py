@@ -53,6 +53,11 @@ def _fallback_settings_dict() -> Dict[str, Any]:
         "programmer_mode": programmer_mode_val,
         "humidity_programmer": config_settings.humidity_programmer,
         "language": config_settings.app_language,
+        "site_weather": (
+            config_settings.site_weather.value
+            if hasattr(config_settings.site_weather, "value")
+            else str(config_settings.site_weather)
+        ),
     }
 
 
