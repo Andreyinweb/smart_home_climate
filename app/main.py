@@ -36,9 +36,11 @@ from app.routers.sensors_router import ensure_street_sensor_sync, has_configured
 
 from app.services.ble_service import fetch_all_ble_sensors
 from app.services.climate_service import (
-    build_sensor_record,
     calculate_climate_metrics,
     invalidate_climate_cache,
+)
+from app.services.sensor_restore_service import (
+    build_sensor_record,
     run_daily_climate_maintenance,
 )
 from app.services.header_service import refresh_header

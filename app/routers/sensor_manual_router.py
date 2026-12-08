@@ -24,7 +24,7 @@ from app.schemas.sensor_schema import (
     SensorTransferRequest,
 )
 from app.services import branch_service
-from app.services.climate_service import (
+from app.services.sensor_restore_service import (
     delete_manual_reading_sync,
     list_manual_readings_for_date_sync,
     record_manual_reading_sync,

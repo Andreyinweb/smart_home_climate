@@ -18,10 +18,10 @@ from app.routers.sensors_router import (
     load_sensor_collections,
 )
 from app.schemas.sensor_schema import SensorLinkRecord, SensorLinkType
-from app.services.climate_service import (
+from app.services.climate_service import invalidate_climate_cache
+from app.services.sensor_restore_service import (
     MIN_CALIBRATION_PAIRS,
     calibrate_sensor_links_sync,
-    invalidate_climate_cache,
 )
 
 api_log = logging.getLogger("api_app.routers.sensor_links")

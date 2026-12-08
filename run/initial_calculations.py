@@ -31,7 +31,7 @@ from app.core.config import settings
 from app.core.languages import CURRENT_LANGUAGE, DEFAULT_LANGUAGE
 from app.db import crud
 from app.db.connection import get_db_connection
-from app.services import climate_service
+from app.services import climate_service, sensor_restore_service
 from app.services.branch_service import get_active_branch_ids_sync
 from app.services.gas_service import GasEngineService
 
@@ -288,12 +288,12 @@ def recalculate_period_link_stats(
                 str(r["period_kind"]),
                 int(r["period_id"]),
                 int(r["link_id"]),
-                str(r.get("branch_state") or climate_service.BRANCH_BOTH_ON),
+                str(r.get("branch_state") or sensor_restore_service.BRANCH_BOTH_ON),
             )
             existing_map[key] = r
 
     closed_periods: List[Tuple[str, int, int]] = []
-    for kind, (table, status_col, stop_col) in climate_service._PERIOD_TABLES.items():
+    for kind, (table, status_col, stop_col) in sensor_restore_service._PERIOD_TABLES.items():
         if not _table_columns(conn, table):
             continue
         rows = crud.get_sync(
@@ -336,13 +336,13 @@ def recalculate_period_link_stats(
 
     for kind, start, end in closed_periods:
         b_hist = (
-            climate_service._load_branch_history_map(conn, start, end)
-            if kind == climate_service.STATE_HEAT
+            sensor_restore_service._load_branch_history_map(conn, start, end)
+            if kind == sensor_restore_service.STATE_HEAT
             else {}
         )
         for lk in links:
             lid = int(lk["id"])
-            fresh_rows = climate_service._compute_period_link_stats_rows(
+            fresh_rows = sensor_restore_service._compute_period_link_stats_rows(
                 conn,
                 kind,
                 start,
@@ -355,7 +355,7 @@ def recalculate_period_link_stats(
 
             for fresh in fresh_rows:
                 b_state = str(
-                    fresh.get("branch_state") or climate_service.BRANCH_BOTH_ON
+                    fresh.get("branch_state") or sensor_restore_service.BRANCH_BOTH_ON
                 )
                 key = (kind, start, lid, b_state)
                 existing = existing_map.get(key)
@@ -366,7 +366,7 @@ def recalculate_period_link_stats(
                         rp is None
                         or existing.get("start_diff") is None
                         or (
-                            int(rp) >= climate_service.MIN_PAIRS
+                            int(rp) >= sensor_restore_service.MIN_PAIRS
                             and any(
                                 existing.get(col) is None
                                 for col in ("diff_before", "diff_median", "diff_end")
@@ -543,7 +543,7 @@ def recalculate_sensor_data(conn: sqlite3.Connection, overwrite: bool) -> None:
 
     calibrated_links = 0
     if _table_columns(conn, "sensor_links"):
-        calibrated_links = climate_service.calibrate_sensor_links_sync(conn=conn)
+        calibrated_links = sensor_restore_service.calibrate_sensor_links_sync(conn=conn)
 
     print(
         msg(
