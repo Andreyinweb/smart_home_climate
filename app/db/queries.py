@@ -26,6 +26,12 @@ GAS_PREVIOUS_RECORD = (
     "SELECT * FROM gas_table WHERE id < ? ORDER BY id DESC LIMIT 1;"
 )
 
+# Chronological gas interval metrics for branch heat-loss regression.
+GAS_FIT_INTERVALS = (
+    "SELECT id, timestamp, gas_interval_day, delta_T_interval "
+    "FROM gas_table ORDER BY timestamp ASC, id ASC;"
+)
+
 # Latest recorded timestamps for range anchoring and cache mtime validation.
 LATEST_SENSOR_TIMESTAMP = (
     "SELECT id, timestamp FROM table_sensor_data ORDER BY id DESC LIMIT 1;"
@@ -56,6 +62,14 @@ HEAT_EVENTS_UP_TO = (
 BRANCH_HISTORY_INTERVAL = (
     "SELECT id, active_branches, heating_on "
     "FROM heating_branch_history WHERE id > ? AND id <= ? ORDER BY id ASC;"
+)
+
+# All branch-switch events with cycle timestamps sorted chronologically.
+BRANCH_HISTORY_EVENTS = (
+    "SELECT h.id, h.active_branches, s.timestamp "
+    "FROM heating_branch_history AS h "
+    "INNER JOIN table_sensor_data AS s ON s.id = h.id "
+    "ORDER BY s.timestamp ASC, h.id ASC;"
 )
 
 # Manual thermometer/hygrometer cycle markers joined with table_sensor_data for a date YYYY-MM-DD.

@@ -184,7 +184,6 @@ def get_sync(
     :param log_to_api: Use api_log (True) or work_log (False).
     :return: List of dicts, or an empty list if no rows match.
     """
-    logger = _logger(log_to_api)
     table = _check_identifier(table)
     order = _check_identifier(order_col or pk_col)
 
@@ -216,7 +215,6 @@ def get_sync(
 
     with _use_conn(conn) as c:
         rows = [dict(r) for r in c.execute(sql, tuple(params)).fetchall()]
-    # logger.debug(f"get '{table}': {len(rows)} rows.")
     return rows
 
 
@@ -242,7 +240,6 @@ def upsert_sync(
     :raises TypeError: If rows is not a list of dicts.
     :raises ValueError: If dicts have mismatched column sets.
     """
-    logger = _logger(log_to_api)
     if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
         raise TypeError("rows must be a list of dicts.")
     if not rows:
@@ -272,7 +269,6 @@ def upsert_sync(
 
     with _use_conn(conn) as c:
         count = c.executemany(sql, rows).rowcount
-    logger.debug(f"upsert '{table}': {count} rows.")
     return count
 
 
@@ -329,7 +325,6 @@ def update_sync(
         logger.warning(
             f"update '{table}': {len(rows) - count} of {len(rows)} rows not found, skipped."
         )
-    logger.debug(f"update '{table}': {count} rows.")
     return count
 
 
@@ -356,7 +351,6 @@ def delete_sync(
     :return: Number of deleted rows.
     :raises ValueError: If neither pk nor where is provided.
     """
-    logger = _logger(log_to_api)
     table = _check_identifier(table)
     conds, params = _conditions(pk, pk_col, where)
     if not conds:
@@ -365,7 +359,6 @@ def delete_sync(
     sql = f"DELETE FROM {table} WHERE " + " AND ".join(conds) + ";"
     with _use_conn(conn) as c:
         count = c.execute(sql, tuple(params)).rowcount
-    logger.debug(f"delete '{table}': {count} rows.")
     return count
 
 
@@ -440,7 +433,6 @@ def query_sync(
     :param log_to_api: Use api_log (True) or work_log (False).
     :return: List of dicts if the statement returns rows, otherwise an empty list.
     """
-    logger = _logger(log_to_api)
     with _use_conn(conn) as c:
         if isinstance(params, list):
             cursor = c.executemany(sql, params)
@@ -451,7 +443,6 @@ def query_sync(
             if cursor.description is not None
             else []
         )
-    logger.debug(f"query: {len(rows)} rows.")
     return rows
 
 

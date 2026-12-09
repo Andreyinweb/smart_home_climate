@@ -1,6 +1,7 @@
 # app/services/gas_service.py
 
 import asyncio
+from bisect import bisect_right
 import calendar
 import logging
 import math
@@ -272,89 +273,93 @@ class GasEngineService:
 
         return round(float(val), 2) if val is not None else None
 
-    @staticmethod
-    def _interval_branch_shares_sync(
+    @classmethod
+    def _load_branch_history_events_sync(
+        cls,
         conn: sqlite3.Connection,
-        prev_id: int,
-        cur_id: int,
-        branches: List[Dict[str, Any]],
-        has_history_table: bool,
-    ) -> Dict[int, float]:
+    ) -> Tuple[List[datetime], List[Set[int]]]:
         """
-        Compute time-weighted active share f_i in [0, 1] for each branch over (prev_id, cur_id]
-        from sparse switch-event rows in heating_branch_history.
-        Falls back to current is_active state if no branch switch history exists.
+        Load all chronological branch-switch events once as parallel sorted lists
+        (event_times, event_states) for fast timestamp-window lookup.
         """
-        fallback = {
-            int(b["id"]): (1.0 if b.get("is_active") else 0.0) for b in branches
-        }
-        if not has_history_table:
-            return fallback
-
         try:
-            bounds_rows = db.query_sync(
-                "SELECT id, timestamp FROM table_sensor_data WHERE id IN (?, ?);",
-                (int(prev_id), int(cur_id)),
-                conn=conn,
-                log_to_api=False,
-            )
-            ts_by_id = {int(r["id"]): str(r["timestamp"]) for r in bounds_rows if r.get("timestamp")}
-            prev_dt = GasEngineService._parse_dt(ts_by_id.get(int(prev_id), ""))
-            cur_dt = GasEngineService._parse_dt(ts_by_id.get(int(cur_id), ""))
-            if prev_dt is None or cur_dt is None or cur_dt <= prev_dt:
-                return fallback
-
-            initial_rows = db.query_sync(
-                "SELECT active_branches FROM heating_branch_history WHERE id <= ? ORDER BY id DESC LIMIT 1;",
-                (int(prev_id),),
-                conn=conn,
-                log_to_api=False,
-            )
-            event_rows = db.query_sync(
-                "SELECT h.id, h.active_branches, s.timestamp "
-                "FROM heating_branch_history AS h "
-                "INNER JOIN table_sensor_data AS s ON s.id = h.id "
-                "WHERE h.id > ? AND h.id <= ? ORDER BY h.id ASC;",
-                (int(prev_id), int(cur_id)),
+            rows = db.query_sync(
+                queries.BRANCH_HISTORY_EVENTS,
                 conn=conn,
                 log_to_api=False,
             )
         except sqlite3.OperationalError:
+            return [], []
+
+        parsed: List[Tuple[datetime, int, Set[int]]] = []
+        for row in rows:
+            ev_dt = cls._parse_dt(str(row.get("timestamp") or ""))
+            if ev_dt is None:
+                continue
+            ev_id = int(row.get("id") or 0)
+            active = parse_active_branches_json(row.get("active_branches"))
+            parsed.append((ev_dt, ev_id, active))
+
+        parsed.sort(key=lambda item: (item[0], item[1]))
+        return [item[0] for item in parsed], [item[2] for item in parsed]
+
+    @classmethod
+    def _interval_branch_shares_sync(
+        cls,
+        prev_timestamp_str: Optional[str],
+        cur_timestamp_str: Optional[str],
+        branches: List[Dict[str, Any]],
+        event_times: List[datetime],
+        event_states: List[Set[int]],
+    ) -> Dict[int, float]:
+        """
+        Compute time-weighted active share f_i in [0, 1] for each branch over
+        (prev_timestamp_str, cur_timestamp_str] using preloaded branch-switch events.
+        Falls back to current is_active state if no branch switch history covers the window.
+        """
+        fallback = {
+            int(b["id"]): (1.0 if b.get("is_active") else 0.0) for b in branches
+        }
+        if not event_times:
             return fallback
 
-        if not initial_rows and not event_rows:
+        prev_dt = cls._parse_dt(prev_timestamp_str or "")
+        cur_dt = cls._parse_dt(cur_timestamp_str or "")
+        if prev_dt is None or cur_dt is None or cur_dt <= prev_dt:
+            return fallback
+
+        start_idx = bisect_right(event_times, prev_dt)
+        end_idx = bisect_right(event_times, cur_dt)
+        if start_idx == 0 and start_idx == end_idx:
             return fallback
 
         branch_ids = [int(b["id"]) for b in branches]
         cur_active: Set[int] = (
-            parse_active_branches_json(initial_rows[0].get("active_branches"))
-            if initial_rows
+            set(event_states[start_idx - 1])
+            if start_idx > 0
             else {int(b["id"]) for b in branches if b.get("is_active")}
         )
 
         durations: Dict[int, float] = {bid: 0.0 for bid in branch_ids}
         seg_start = prev_dt
-        for ev in event_rows:
-            ev_dt = GasEngineService._parse_dt(str(ev.get("timestamp") or ""))
-            if ev_dt is None:
-                continue
-            ev_dt = max(seg_start, min(ev_dt, cur_dt))
+        for idx in range(start_idx, end_idx):
+            ev_dt = event_times[idx]
             delta_s = (ev_dt - seg_start).total_seconds()
-            if delta_s > 0:
+            if delta_s > 0.0:
                 for bid in cur_active:
                     if bid in durations:
                         durations[bid] += delta_s
-            cur_active = parse_active_branches_json(ev.get("active_branches"))
+            cur_active = event_states[idx]
             seg_start = ev_dt
 
         tail_s = (cur_dt - seg_start).total_seconds()
-        if tail_s > 0:
+        if tail_s > 0.0:
             for bid in cur_active:
                 if bid in durations:
                     durations[bid] += tail_s
 
         total_s = (cur_dt - prev_dt).total_seconds()
-        if total_s <= 0:
+        if total_s <= 0.0:
             return fallback
         return {bid: durations[bid] / total_s for bid in branch_ids}
 
@@ -447,10 +452,15 @@ class GasEngineService:
         gas_rows: List[Dict[str, Any]] = []
         if "gas_table" in tables:
             gas_rows = db.query_sync(
-                "SELECT id, timestamp, gas_interval_day, delta_T_interval "
-                "FROM gas_table ORDER BY timestamp ASC, id ASC;",
+                queries.GAS_FIT_INTERVALS,
                 conn=conn,
+                log_to_api=False,
             )
+
+        event_times: List[datetime] = []
+        event_states: List[Set[int]] = []
+        if has_hist and len(gas_rows) >= 2:
+            event_times, event_states = cls._load_branch_history_events_sync(conn)
 
         x_rows: List[List[float]] = []
         y_vals: List[float] = []
@@ -470,11 +480,11 @@ class GasEngineService:
                 continue
 
             shares = cls._interval_branch_shares_sync(
-                conn,
-                int(prev_row["id"]),
-                int(cur_row["id"]),
+                prev_row.get("timestamp"),
+                cur_row.get("timestamp"),
                 branches,
-                has_hist,
+                event_times,
+                event_states,
             )
             vec = [float(shares.get(bid, 0.0)) for bid in branch_ids]
             if sum(vec) <= 1e-9:
@@ -512,13 +522,16 @@ class GasEngineService:
 
         now_str = datetime.now().strftime(_DATETIME_FORMAT)
         analytics: List[Dict[str, Any]] = []
+        branch_updates: List[Dict[str, Any]] = []
         for b, k_val in zip(branches, fitted_k):
             bid = int(b["id"])
             k_rounded = round(float(k_val), 4)
-            db.query_sync(
-                "UPDATE heating_branches SET loss_coeff_k = ?, updated_at = ? WHERE id = ?;",
-                (k_rounded, now_str, bid),
-                conn=conn,
+            branch_updates.append(
+                {
+                    "id": bid,
+                    "loss_coeff_k": k_rounded,
+                    "updated_at": now_str,
+                }
             )
             analytics.append(
                 {
@@ -529,6 +542,14 @@ class GasEngineService:
                     "loss_coeff_k": k_rounded,
                     "active_share": round(shares_sum[bid] / n_samples, 3),
                 }
+            )
+        if branch_updates:
+            db.update_sync(
+                "heating_branches",
+                branch_updates,
+                pk_col="id",
+                conn=conn,
+                log_to_api=False,
             )
 
         return analytics
@@ -553,14 +574,14 @@ class GasEngineService:
             total_s = 0.0
             try:
                 ev_rows = db.query_sync(
-                    "SELECT h.id, h.active_branches, s.timestamp "
-                    "FROM heating_branch_history AS h "
-                    "INNER JOIN table_sensor_data AS s ON s.id = h.id "
-                    "ORDER BY h.id ASC;",
+                    queries.BRANCH_HISTORY_EVENTS,
                     conn=conn,
+                    log_to_api=False,
                 )
                 latest_sensor = db.query_sync(
-                    queries.LATEST_SENSOR_TIMESTAMP, conn=conn
+                    queries.LATEST_SENSOR_TIMESTAMP,
+                    conn=conn,
+                    log_to_api=False,
                 )
                 end_dt = (
                     cls._parse_dt(str(latest_sensor[0].get("timestamp") or ""))
