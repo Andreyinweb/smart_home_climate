@@ -121,6 +121,13 @@ async def lifespan(app: FastAPI):
                 now_id = (latest[0]["id"] + 1) if latest else 1
                 logs_service.set_current_cycle_id(now_id)
 
+                # TODO: предупреждение в каждом цикле опроса при работе в демо-режиме — режим демо
+                if settings.app_env == AppEnv.DEMO:
+                    work_log.warning(
+                        "[Cycle] Программа в демо режиме: датчики не считываются, реле котла не включается.",
+                        extra={"i18n_key": "log.cycle_demo_mode"},
+                    )
+
                 active_sensors = await db.get(
                     "name_sensor",
                     where={"enabled": 1},
@@ -391,8 +398,10 @@ app.include_router(heating_router.router)
 app.include_router(programmer_router.router)
 app.include_router(weather_router.router)
 
+# TODO: подключение debug_router в режиме демо — режим демо
 if (
-    settings.app_env == AppEnv.DEVELOPMENT
+    settings.app_env == AppEnv.DEMO
+    or settings.app_env == AppEnv.DEVELOPMENT
     or settings.app_env == AppEnv.PREVIOUS
     or settings.app_env == AppEnv.STAGING
 ):

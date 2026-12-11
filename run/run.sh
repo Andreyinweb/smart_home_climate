@@ -43,8 +43,9 @@
 # Перший старт (немає .env і немає змінних проєкту в оточенні): показується список дій
 #   and one question is asked for the whole list. On "no" nothing is created.
 #   і ставиться одне питання на весь список. При «ні» нічого не створюється.
-#   In automatic mode the answer is "yes": .env is created with defaults (APP_ENV=DEVELOPMENT).
-#   В автоматичному режимі відповідь «так»: .env створюється зі значеннями за замовчуванням (APP_ENV=DEVELOPMENT).
+# TODO: при старте в run.sh по умолчанию используется DEMO — режим демо
+#   In automatic mode the answer is "yes": .env is created with defaults (APP_ENV=DEMO).
+#   В автоматичному режимі відповідь «так»: .env створюється зі значеннями за замовчуванням (APP_ENV=DEMO).
 #
 # Terminal message language: APP_LANGUAGE (environment, .env, env.txt), otherwise the system language, otherwise English.
 # Мова повідомлень у терміналі: APP_LANGUAGE (оточення, .env, env.txt), інакше мова системи, інакше англійська.
@@ -60,12 +61,12 @@
 # so that the data does not end up in git.
 # щоб дані не потрапили в git.
 #
-# APP_ENV (DEVELOPMENT, STAGING, PRODUCTION): default is DEVELOPMENT.
-# APP_ENV (DEVELOPMENT, STAGING, PRODUCTION): за замовчуванням DEVELOPMENT.
+# APP_ENV (DEMO, DEVELOPMENT, STAGING, PRODUCTION): default is DEMO.
+# APP_ENV (DEMO, DEVELOPMENT, STAGING, PRODUCTION): за замовчуванням DEMO.
 #   run.sh does not touch the usbrelay relay: the application itself decides by APP_ENV
 #   run.sh реле usbrelay не чіпає: застосунок сам вирішує за APP_ENV,
-#   whether to use the real relay or to emulate it. With DEVELOPMENT a warning is written to the journal.
-#   використовувати справжнє реле чи імітувати його. При DEVELOPMENT у журнал пишеться попередження.
+#   whether to use the real relay or to emulate it. With DEMO/DEVELOPMENT a warning is written to the journal.
+#   використовувати справжнє реле чи імітувати його. При DEMO/DEVELOPMENT у журнал пишеться попередження.
 
 set -Eeo pipefail
 
@@ -688,7 +689,8 @@ OPT_SPEC=(
     SERVER_HOST SERVER_PORT
     $'# Python version to install\n# Версія Python, яку потрібно встановити'
     PYTHON_VERSION
-    $'# Application mode: DEVELOPMENT - development (the application emulates the relay), otherwise (STAGING, PRODUCTION) - real relay\n# Режим застосунку: DEVELOPMENT — розробка (застосунок імітує реле), інакше (STAGING, PRODUCTION) — справжнє реле'
+    # TODO: описание DEMO в .env — режим демо
+    $'# Application mode: DEMO - demo (sensor generator + relay stub), DEVELOPMENT - development (relay stub), otherwise (STAGING, PRODUCTION) - real relay\n# Режим застосунку: DEMO — демо (генератор датчиків + заглушка реле), DEVELOPMENT — розробка (заглушка реле), інакше (STAGING, PRODUCTION) — справжнє реле'
     APP_ENV
     $'# Project location, for checking the env file\n# Розташування проєкту, для перевірки файлу env'
     PROJECT_DIR
@@ -723,7 +725,8 @@ get_default() {
         SERVER_HOST)       REPLY="0.0.0.0" ;;
         SERVER_PORT)       REPLY="8000" ;;
         PYTHON_VERSION)    REPLY="3.12" ;;
-        APP_ENV)           REPLY="DEVELOPMENT" ;;
+        # TODO: установка APP_ENV=DEMO по умолчанию при старте в run.sh — режим демо
+        APP_ENV)           REPLY="DEMO" ;;
         PROJECT_DIR)       REPLY="$DIR_PATH" ;;
         RELAY_ID)          REPLY="959BI_1" ;;
         RELAY_INVERTED)    REPLY="false" ;;
@@ -1059,21 +1062,33 @@ resolve_config() {
             ;;
     esac
 
-    # 8. APP_ENV: case. DEVELOPMENT = the application emulates the relay (run.sh does not touch usbrelay)
-    # 8. APP_ENV: регістр. DEVELOPMENT = застосунок імітує реле (run.sh usbrelay не чіпає)
+    # TODO: обработка APP_ENV=DEMO (и DEVELOPMENT) при запуске в run.sh — режим демо
+    # 8. APP_ENV: case. DEMO = sensor generator + relay stub; DEVELOPMENT = relay stub (run.sh does not touch usbrelay)
+    # 8. APP_ENV: регістр. DEMO = генератор датчиків + заглушка реле; DEVELOPMENT = заглушка реле (run.sh usbrelay не чіпає)
     FINAL[APP_ENV]="${FINAL[APP_ENV]^^}"
-    if [ "${FINAL[APP_ENV]}" = "DEVELOPMENT" ]; then
+    if [ "${FINAL[APP_ENV]}" = "DEMO" ] || [ "${FINAL[APP_ENV]}" = "DEVELOPMENT" ]; then
         local env_default=false
         for n in "${defaulted[@]}"; do
             if [ "$n" = "APP_ENV" ]; then env_default=true; fi
         done
-        if [ "$env_default" = true ]; then
-            note "WARNING: APP_ENV is not set, DEVELOPMENT by default: the application emulates the relay"
+        if [ "${FINAL[APP_ENV]}" = "DEMO" ]; then
+            if [ "$env_default" = true ]; then
+                note "WARNING: APP_ENV is not set, DEMO by default: sensor generator is enabled and boiler relay is stubbed"
+            else
+                note "WARNING: APP_ENV=DEMO: sensor generator is enabled and boiler relay is stubbed"
+            fi
+            if [ "$AUTO" = true ]; then
+                printf '⚠️  WARNING: APP_ENV=DEMO, sensors are generated and boiler relay is stubbed\n' >&4
+            fi
         else
-            note "WARNING: APP_ENV=DEVELOPMENT: the application emulates the relay"
-        fi
-        if [ "$AUTO" = true ]; then
-            printf '⚠️  WARNING: APP_ENV=DEVELOPMENT, the relay is emulated by the application\n' >&4
+            if [ "$env_default" = true ]; then
+                note "WARNING: APP_ENV is not set, DEVELOPMENT by default: the application emulates the relay"
+            else
+                note "WARNING: APP_ENV=DEVELOPMENT: the application emulates the relay"
+            fi
+            if [ "$AUTO" = true ]; then
+                printf '⚠️  WARNING: APP_ENV=DEVELOPMENT, the relay is emulated by the application\n' >&4
+            fi
         fi
     fi
 

@@ -10,6 +10,8 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError
 
+# TODO: импорт AppEnv и settings для запуска режима демо — режим демо
+from app.core.config import AppEnv, settings
 from app.core.db_settings import get_settings_db
 from app.core.db_start_config import init_db_start_data
 from app.core.languages import t
@@ -191,6 +193,9 @@ async def build_sensors_shell_context(
         "base_template": base_template,
         "is_first_setup": is_first_setup,
         "website_return_time": website_return_time,
+        # TODO: передача флага режима демо в базовый стартовый шаблон — режим демо
+        "is_demo_mode": settings.app_env == AppEnv.DEMO,
+        "app_env": settings.app_env.value,
     }
 
 
@@ -501,6 +506,107 @@ async def save_sensors(
         api_log.warning(f"Header refresh skipped/failed after sensor save: {exc}")
 
     return RedirectResponse(url="/sensors", status_code=status.HTTP_303_SEE_OTHER)
+
+
+# TODO: запуск режима демо со страницы первичной настройки — режим демо
+@router.post("/api/sensors/demo")
+async def start_demo_mode(request: Request) -> RedirectResponse:
+    """Activate DEMO mode, create default demo indoor sensor if missing, and start polling."""
+    settings.app_env = AppEnv.DEMO
+    await asyncio.to_thread(ensure_street_sensor_sync)
+
+    now_str = _now_str()
+    existing_rows = await crud.get(
+        "name_sensor", start=1, order_col="id", order_asc=True, log_to_api=True
+    )
+    existing_by_id = {int(r["id"]): dict(r) for r in existing_rows}
+
+    indoor_enabled_rows = [
+        dict(r) for r in existing_rows if int(r["id"]) >= 2 and bool(r.get("enabled", 1))
+    ]
+    records_to_upsert: List[SensorRecord] = []
+
+    if not indoor_enabled_rows:
+        existing_2 = existing_by_id.get(2)
+        demo_sensor = SensorRecord(
+            id=2,
+            name=(existing_2.get("name") if existing_2 else None)
+            or t("sensors.demo_sensor_name"),
+            mac=(existing_2.get("mac") if existing_2 else None) or "00:00:00:00:00:02",
+            room=(existing_2.get("room") if existing_2 else None)
+            or t("sensors.demo_sensor_room"),
+            height=float(existing_2.get("height", 1.5) or 1.5) if existing_2 else 1.5,
+            role=SensorRole(
+                existing_2.get("role", SensorRole.TEMPERATURE_HUMIDITY.value)
+                if existing_2
+                else SensorRole.TEMPERATURE_HUMIDITY.value
+            ),
+            is_real=True,
+            branch=int(existing_2.get("branch", 0) or 0) if existing_2 else 0,
+            sort_order=int(existing_2.get("sort_order", 2) or 2) if existing_2 else 2,
+            enabled=True,
+            updated_at=now_str,
+        )
+        records_to_upsert.append(demo_sensor)
+        indoor_enabled_rows = [
+            {**demo_sensor.model_dump(mode="json"), "role": demo_sensor.role.value}
+        ]
+
+    all_sensor_ids = sorted(
+        {1, *[int(r["id"]) for r in existing_rows], *[r.id for r in records_to_upsert]}
+    )
+    with get_db_connection() as conn:
+        if records_to_upsert:
+            rows_payload = [
+                {**rec.model_dump(mode="json"), "role": rec.role.value}
+                for rec in records_to_upsert
+            ]
+            crud.upsert_sync(
+                "name_sensor", rows_payload, pk_col="id", conn=conn, log_to_api=True
+            )
+        for sid in all_sensor_ids:
+            crud.add_columns_sync(
+                "table_sensor_data",
+                _sensor_columns_for_id(sid),
+                conn=conn,
+                log_to_api=True,
+            )
+
+    await _sync_heating_sensors_after_save(indoor_enabled_rows)
+    invalidate_climate_cache()
+
+    try:
+        await init_db_start_data()
+    except Exception as exc:
+        api_log.error(
+            f"Error running init_db_start_data in demo setup: {exc}",
+            exc_info=True,
+        )
+
+    request.app.state.sensors_ready = True
+    ready_event = getattr(request.app.state, "sensors_ready_event", None)
+    if ready_event is not None:
+        ready_event.set()
+
+    # Wait briefly for the first generated cycle row so '/' opens directly with demo data.
+    has_data = False
+    for _ in range(25):
+        rows = await crud.get(
+            "table_sensor_data", order_col="id", order_asc=False, limit=1, log_to_api=False
+        )
+        if rows:
+            has_data = True
+            break
+        await asyncio.sleep(0.1)
+
+    try:
+        await refresh_header()
+    except Exception as exc:
+        api_log.warning(f"Header refresh skipped/failed after demo setup: {exc}")
+
+    api_log.info("POST /api/sensors/demo -> Demo mode activated")
+    target_url = "/" if has_data else "/sensors"
+    return RedirectResponse(url=target_url, status_code=status.HTTP_303_SEE_OTHER)
 
 
 @router.post("/api/sensors/branches/add")

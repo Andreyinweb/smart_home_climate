@@ -7,7 +7,8 @@ import shutil
 import subprocess
 from typing import Any, Dict, List, Optional
 
-from app.core.config import settings
+# TODO: импорт AppEnv для заглушки реле в режиме демо — режим демо
+from app.core.config import AppEnv, settings
 from app.core.db_settings import get_settings_db
 import app.db.crud as db
 from app.services.branch_service import get_active_branches_json_sync
@@ -50,9 +51,11 @@ class HeatingController:
         timeout: Optional[float] = None,
         max_retries: Optional[int] = None,
     ) -> None:
-        self._check_dependency()
+        # TODO: пропуск проверки usbrelay и инициализация заглушки реле — режим демо
+        if not self._is_demo_mode():
+            self._check_dependency()
         self.relay_id: str = (relay_id or settings.relay_id or "").strip()
-        if not self.relay_id:
+        if not self.relay_id and not self._is_demo_mode():
             raise RelayConfigError(
                 "Relay identifier (RELAY_ID) is not configured in settings or environment."
             )
@@ -63,6 +66,13 @@ class HeatingController:
             settings.relay_max_retries if max_retries is None else max_retries
         )
         self._lock = asyncio.Lock()
+        # TODO: состояние заглушки реле в памяти для режима демо — режим демо
+        self._demo_relay_state: bool = False
+
+    # TODO: проверка режима демо для реле отопления — режим демо
+    @staticmethod
+    def _is_demo_mode() -> bool:
+        return settings.app_env == AppEnv.DEMO
 
     @staticmethod
     def _check_dependency() -> None:
@@ -88,6 +98,10 @@ class HeatingController:
         )
 
     async def get_relay_state(self) -> bool:
+        # TODO: заглушка чтения состояния реле отопления — режим демо
+        if self._is_demo_mode():
+            return self._demo_relay_state
+
         try:
             result = await asyncio.to_thread(self._exec_usbrelay_sync, [])
         except subprocess.TimeoutExpired as e:
@@ -121,6 +135,14 @@ class HeatingController:
         )
 
     async def set_relay_state(self, state: bool) -> bool:
+        # TODO: заглушка переключения реле котла для отопления — режим демо
+        if self._is_demo_mode():
+            self._demo_relay_state = bool(state)
+            logger.info(
+                f"[set_relay_state] [DEMO] Boiler relay stub: state={self._demo_relay_state} (relay not switched)."
+            )
+            return True
+
         physical_val = self._to_physical(state)
         arg = f"{self.relay_id}={physical_val}"
         last_exc: Optional[Exception] = None

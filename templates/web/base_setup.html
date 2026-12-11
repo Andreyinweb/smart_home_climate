@@ -12,6 +12,20 @@
 </head>
 <body>
     <div class="page">
+        {# TODO: стартовая шапка с инструкцией и кнопкой режима демо — режим демо #}
+        <header class="card stack">
+            <div class="card-head">
+                <div class="card-title">{{ t('sensors.demo_title') }}</div>
+                {% if is_demo_mode %}
+                <span class="cal-pill ok">{{ t('sensors.demo_active_note') }}</span>
+                {% endif %}
+            </div>
+            <p class="label">{{ t('sensors.demo_desc') }}</p>
+            <form action="/api/sensors/demo" method="post">
+                <button type="submit" class="btn">{{ t('sensors.demo_btn') }}</button>
+            </form>
+        </header>
+
         <main class="stack">
             {% block content %}{% endblock %}
         </main>

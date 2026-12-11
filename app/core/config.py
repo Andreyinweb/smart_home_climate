@@ -37,6 +37,8 @@ class AppEnv(str, Enum):
     STAGING = "STAGING"
     DEVELOPMENT = "DEVELOPMENT"
     PREVIOUS = "PREVIOUS"
+    # TODO: добавлен режим демо — режим демо
+    DEMO = "DEMO"
 
 
 class ClimatePhysicsDefaults(BaseModel):
@@ -109,7 +111,8 @@ class Settings(BaseSettings, ClimatePhysicsDefaults):
     )
 
     # --- Application mode and language ---
-    app_env: AppEnv = Field(default=AppEnv.DEVELOPMENT, alias="APP_ENV")
+    # TODO: значение по умолчанию APP_ENV установлено в DEMO — режим демо
+    app_env: AppEnv = Field(default=AppEnv.DEMO, alias="APP_ENV")
     app_language: str = Field(default="en", alias="APP_LANGUAGE")
 
     # --- Paths (AppConfig & DatabaseConfig) ---

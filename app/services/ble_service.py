@@ -8,7 +8,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from bleak import BleakClient
 
-from app.core.config import settings
+# TODO: импорт AppEnv для генератора температуры и влажности — режим демо
+from app.core.config import AppEnv, settings
 from app.core.db_settings import get_settings_db
 from app.db import crud
 from app.schemas.settings_schema import SystemSettings
@@ -19,36 +20,35 @@ work_log = logging.getLogger("climat_app.ble_service")
 REALTIME_DATA_CHAR = "ebe0ccc1-7a0a-4b0c-8a1a-6ff2997da3a6"
 
 
-# def fake_sensor_data() -> Dict[str, float]:
-#     """Debug stub simulating read_single_sensor for local testing without hardware."""
-#     fail_rate = 0.0  # 0.2 = 20% of calls fail (retry test)
-#     t_min, t_max = 17.2, 18.8  # temperature, C
-#     h_min, h_max = 62, 67  # relative humidity, %
-#     v_min, v_max = 2.90, 3.00  # battery voltage, V
-#     drift = 0.5  # random walk step (fraction of range)
-#     pull = 0.5  # mean reversion pull toward midpoint
-#
-#     # if random.random() < fail_rate:
-#     #     raise ConnectionError("Simulated BLE failure")
-#
-#     st = fake_sensor_data.__dict__.setdefault(
-#         "state", [(t_min + t_max) / 2, (h_min + h_max) / 2]
-#     )
-#     for i, (lo, hi) in enumerate(((t_min, t_max), (h_min, h_max))):
-#         st[i] = min(
-#             hi,
-#             max(
-#                 lo,
-#                 st[i]
-#                 + ((lo + hi) / 2 - st[i]) * pull
-#                 + random.gauss(0, (hi - lo) * drift),
-#             ),
-#         )
-#     return {
-#         "temp": round(st[0], 1),
-#         "humi": float(round(st[1])),
-#         "voltage": round(random.uniform(v_min, v_max), 3),
-#     }
+# TODO: включение генератора температуры и влажности для режима демо — режим демо
+def fake_sensor_data(sensor_key: str = "default") -> Dict[str, float]:
+    """Generate realistic indoor temperature, humidity, and voltage values in DEMO mode."""
+    t_min, t_max = 17.5, 22.8  # temperature, C
+    h_min, h_max = 58.0, 72.0  # relative humidity, %
+    v_min, v_max = 2.90, 3.00  # battery voltage, V
+    drift = 0.25  # random walk step (fraction of range)
+    pull = 0.30  # mean reversion pull toward midpoint
+
+    states = fake_sensor_data.__dict__.setdefault("states", {})
+    st = states.setdefault(
+        str(sensor_key or "default"),
+        [(t_min + t_max) / 2.0, (h_min + h_max) / 2.0],
+    )
+    for i, (lo, hi) in enumerate(((t_min, t_max), (h_min, h_max))):
+        st[i] = min(
+            hi,
+            max(
+                lo,
+                st[i]
+                + ((lo + hi) / 2.0 - st[i]) * pull
+                + random.gauss(0, (hi - lo) * drift),
+            ),
+        )
+    return {
+        "temp": round(st[0], 1),
+        "humi": float(round(st[1])),
+        "voltage": round(random.uniform(v_min, v_max), 3),
+    }
 
 
 def _parse_xiaomi_packet(
@@ -86,8 +86,9 @@ async def read_single_sensor(
     Returns:
         Dict with keys 'temp', 'humi', and 'voltage'.
     """
-    # Debug stub:
-    # return fake_sensor_data()
+    # TODO: в режиме демо датчики не считываются, используется генератор — режим демо
+    if settings.app_env == AppEnv.DEMO:
+        return fake_sensor_data(mac_address)
 
     if connection_timeout is None:
         sys_settings = await get_settings_db()
@@ -161,12 +162,15 @@ async def fetch_all_ble_sensors(
 
     successful_labels: List[str] = []
 
+    # TODO: поддержка опроса с генератором без реального MAC и задержек — режим демо
+    is_demo_mode = settings.app_env == AppEnv.DEMO
+
     for sensor in sensors:
         sensor_id = int(sensor["id"])
         sensor_name = str(sensor.get("name") or f"id={sensor_id}")
         mac = str(sensor.get("mac") or "").strip()
 
-        if not mac:
+        if not mac and not is_demo_mode:
             work_log.warning(
                 f"[{sensor_name} (#{sensor_id})] Physical sensor has no MAC address configured.",
                 extra={
@@ -176,13 +180,16 @@ async def fetch_all_ble_sensors(
             )
             continue
 
+        effective_mac = mac or f"DEMO_{sensor_id}"
         data: Dict[str, float] = {}
         retries = 0
 
         while "temp" not in data and retries < max_retries:
             retries += 1
             try:
-                data = await read_single_sensor(mac, connection_timeout=conn_timeout)
+                data = await read_single_sensor(
+                    effective_mac, connection_timeout=conn_timeout
+                )
             except Exception as e:
                 err_msg = str(e).strip() or type(e).__name__
                 work_log.debug(
@@ -211,7 +218,8 @@ async def fetch_all_ble_sensors(
                 },
             )
 
-        await asyncio.sleep(1)
+        if not is_demo_mode:
+            await asyncio.sleep(1)
 
     if successful_labels:
         work_log.info(f"BLE sensors polled [{', '.join(successful_labels)}].")
