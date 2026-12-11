@@ -50,6 +50,25 @@ def _valid_week_mode(mode: Optional[str]) -> str:
     return mode if mode in settings.days_week_mode else "week"
 
 
+def _settings_bounds(sys_settings: Any) -> Tuple[float, float, float, float]:
+    """Return (temp_min, temp_max, humi_min, humi_max) from settings_table."""
+    raw_t_min = getattr(sys_settings, "minimum_temperature", None)
+    raw_t_max = getattr(sys_settings, "maximum_temperature", None)
+    raw_h_min = getattr(sys_settings, "minimum_humidity", None)
+    raw_h_max = getattr(sys_settings, "dangerous_humidity", None)
+
+    temp_min = float(raw_t_min if raw_t_min is not None else settings.minimum_temperature)
+    temp_max = float(raw_t_max if raw_t_max is not None else settings.maximum_temperature)
+    humi_min = float(raw_h_min if raw_h_min is not None else settings.minimum_humidity)
+    humi_max = float(raw_h_max if raw_h_max is not None else settings.dangerous_humidity)
+
+    if temp_min > temp_max:
+        temp_min, temp_max = temp_max, temp_min
+    if humi_min > humi_max:
+        humi_min, humi_max = humi_max, humi_min
+    return temp_min, temp_max, humi_min, humi_max
+
+
 def _parse_sensor_time(
     latest_sensor: Optional[Dict[str, Any]], temp_sensor_id: Optional[int]
 ) -> Tuple[str, str, Optional[float]]:
@@ -158,8 +177,11 @@ async def get_programmer_page(
         api_log.error(f"Error reading programmer_humidity_const: {e}")
         latest_humi_const = None
 
-    humidity_min = float(getattr(sys_settings, "minimum_humidity", 40.0) or 40.0)
-    humidity_max = float(getattr(sys_settings, "dangerous_humidity", 65.0) or 65.0)
+    temp_limit_min, temp_limit_max, humi_limit_min, humi_limit_max = _settings_bounds(
+        sys_settings
+    )
+    humidity_min = humi_limit_min
+    humidity_max = humi_limit_max
     if latest_humi_const:
         if latest_humi_const.get("humidity_min") is not None:
             humidity_min = float(latest_humi_const["humidity_min"])
@@ -217,6 +239,10 @@ async def get_programmer_page(
         "humidity_programmer": humidity_programmer,
         "humidity_min": humidity_min,
         "humidity_max": humidity_max,
+        "temp_limit_min": temp_limit_min,
+        "temp_limit_max": temp_limit_max,
+        "humi_limit_min": humi_limit_min,
+        "humi_limit_max": humi_limit_max,
         "temporarily_temp": temporarily_temp,
         "temporarily_time": temporarily_time,
         "const_min": const_min,
@@ -265,11 +291,26 @@ async def update_programmer(
     t_temp = _parse_float(temporarily_temp)
     t_time = temporarily_time.strip() if temporarily_time else ""
 
+    sys_settings = await get_settings_db()
+    temp_limit_min, temp_limit_max, _, _ = _settings_bounds(sys_settings)
+    parsed_week_temps = [_parse_float(v) for v in week_temps]
+
     if is_flag_temporarily and is_flag_const:
         if not t_time or t_time in ("00:00", "0"):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=t("prog.err_temp_time"),
+            )
+
+    if is_flag_temporarily and t_temp is not None:
+        if not (temp_limit_min <= t_temp <= temp_limit_max):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=t(
+                    "prog.err_temp_range",
+                    min=f"{temp_limit_min:.1f}",
+                    max=f"{temp_limit_max:.1f}",
+                ),
             )
 
     if is_flag_const:
@@ -283,6 +324,29 @@ async def update_programmer(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=t("prog.err_const_order"),
             )
+        if not (temp_limit_min <= c_min <= temp_limit_max) or not (
+            temp_limit_min <= c_max <= temp_limit_max
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=t(
+                    "prog.err_temp_range",
+                    min=f"{temp_limit_min:.1f}",
+                    max=f"{temp_limit_max:.1f}",
+                ),
+            )
+
+    if is_flag_week and not is_flag_temporarily:
+        for wt in parsed_week_temps:
+            if wt is not None and not (temp_limit_min <= wt <= temp_limit_max):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=t(
+                        "prog.err_temp_range",
+                        min=f"{temp_limit_min:.1f}",
+                        max=f"{temp_limit_max:.1f}",
+                    ),
+                )
 
     # Whole save (const, weekly rows, mode flags, temporary mode, evaluate) runs
     # in one DB transaction; weekly days are sanitized inside the service.
@@ -294,7 +358,7 @@ async def update_programmer(
         week_ids=week_ids,
         week_days=week_days,
         week_times=week_times,
-        week_temps=[_parse_float(v) for v in week_temps],
+        week_temps=parsed_week_temps,
         flag_temporarily=is_flag_temporarily,
         flag_const=is_flag_const,
         flag_week=is_flag_week,
@@ -325,6 +389,21 @@ async def update_programmer_humidity(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=t("prog.err_humi_order"),
         )
+
+    if is_enabled:
+        sys_settings = await get_settings_db()
+        _, _, humi_limit_min, humi_limit_max = _settings_bounds(sys_settings)
+        if not (humi_limit_min <= h_min <= humi_limit_max) or not (
+            humi_limit_min <= h_max <= humi_limit_max
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=t(
+                    "prog.err_humi_range",
+                    min=f"{humi_limit_min:.1f}",
+                    max=f"{humi_limit_max:.1f}",
+                ),
+            )
 
     await programmer.save_programmer_humidity(
         humidity_min=h_min,
@@ -399,12 +478,16 @@ async def add_programmer_week_row(
         api_log.warning("Cannot add weekly row: no active temperature sensor.")
         return RedirectResponse(url="/programmer", status_code=status.HTTP_303_SEE_OTHER)
 
+    sys_settings = await get_settings_db()
+    temp_limit_min, temp_limit_max, _, _ = _settings_bounds(sys_settings)
+    default_temp = round(min(temp_limit_max, max(temp_limit_min, 20.0)), 1)
+
     new_record = {
         "name_id": main_sensor_id,
         "week_mode": mode,
         "week_day": day,
         "week_time": "23:59",
-        "week_temperature": 20.0,
+        "week_temperature": default_temp,
         "updated_at": now_str,
     }
 

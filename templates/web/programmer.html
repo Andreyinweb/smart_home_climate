@@ -29,9 +29,12 @@
     <form action="/api/programmer/update" method="post" id="programmerForm" class="stack" onsubmit="return validateForm(event)"
           data-week-mode="{{ week_mode }}"
           data-allowed-days="{{ allowed_days|join(',') }}"
+          data-temp-min="{{ '%.1f'|format(temp_limit_min) }}"
+          data-temp-max="{{ '%.1f'|format(temp_limit_max) }}"
           data-msg-confirm-switch="{{ t('prog.confirm_switch') }}"
           data-msg-err-temp-time="{{ t('prog.err_temp_time') }}"
-          data-msg-err-const-min-max="{{ t('prog.err_const_min_max') }}">
+          data-msg-err-const-min-max="{{ t('prog.err_const_min_max') }}"
+          data-msg-err-temp-range="{{ t('prog.err_temp_range', min='%.1f'|format(temp_limit_min), max='%.1f'|format(temp_limit_max)) }}">
 
         <!-- TEMPORARILY + CONSTANT (50% / 50%) -->
         <div class="prog-split">
@@ -47,7 +50,7 @@
                         <span class="label">{{ t('prog.temp_c') }}</span>
                         <input type="number" id="temporarily_temp" name="temporarily_temp" class="inp"
                                value="{{ '%.1f'|format(temporarily_temp) if temporarily_temp is defined and temporarily_temp is not none else '20.0' }}"
-                               step="0.1" min="15.0" max="30.0">
+                               step="0.1" min="{{ '%.1f'|format(temp_limit_min) }}" max="{{ '%.1f'|format(temp_limit_max) }}">
                     </div>
                     <div class="field">
                         <span class="label">{{ t('prog.end_time') }}</span>
@@ -69,13 +72,13 @@
                         <span class="label">{{ t('prog.min_c') }}</span>
                         <input type="number" id="const_min" name="const_min" class="inp"
                                value="{{ '%.1f'|format(const_min) if const_min is defined and const_min is not none else '18.0' }}"
-                               step="0.1" min="15.0" max="30.0">
+                               step="0.1" min="{{ '%.1f'|format(temp_limit_min) }}" max="{{ '%.1f'|format(temp_limit_max) }}">
                     </div>
                     <div class="field">
                         <span class="label">{{ t('prog.max_c') }}</span>
                         <input type="number" id="const_max" name="const_max" class="inp"
                                value="{{ '%.1f'|format(const_max) if const_max is defined and const_max is not none else '24.0' }}"
-                               step="0.1" min="15.0" max="30.0">
+                               step="0.1" min="{{ '%.1f'|format(temp_limit_min) }}" max="{{ '%.1f'|format(temp_limit_max) }}">
                     </div>
                 </div>
             </section>
@@ -140,7 +143,7 @@
                         <td>
                             <input type="number" name="week_temps" class="inp"
                                    value="{{ '%.1f'|format(row.week_temperature) if row.week_temperature is not none else '20.0' }}"
-                                   step="0.1" min="15.0" max="30.0">
+                                   step="0.1" min="{{ '%.1f'|format(temp_limit_min) }}" max="{{ '%.1f'|format(temp_limit_max) }}">
                         </td>
                         <td>
                             <button type="submit" formaction="/api/programmer/week/delete/{{ row.id }}" class="btn-del" title="{{ t('prog.delete_row_title') }}" aria-label="{{ t('prog.delete_row_title') }}">{{ ico('close') }}</button>
@@ -161,7 +164,10 @@
 
     <!-- HUMIDITY PROGRAMMER (below temperature save button) -->
     <form action="/api/programmer/humidity/update" method="post" id="humidityForm" class="stack" onsubmit="return validateHumidityForm(event)"
-          data-msg-err-humi-min-max="{{ t('prog.err_humi_min_max') }}">
+          data-humi-min="{{ '%.1f'|format(humi_limit_min) }}"
+          data-humi-max="{{ '%.1f'|format(humi_limit_max) }}"
+          data-msg-err-humi-min-max="{{ t('prog.err_humi_min_max') }}"
+          data-msg-err-humi-range="{{ t('prog.err_humi_range', min='%.1f'|format(humi_limit_min), max='%.1f'|format(humi_limit_max)) }}">
         <section class="card" id="block_humidity">
             <div class="mode-head">
                 <label class="mode">
@@ -189,13 +195,13 @@
                         <span class="label">{{ t('prog.humi_min_pct') }}</span>
                         <input type="number" id="humidity_min" name="humidity_min" class="inp"
                                value="{{ '%.1f'|format(humidity_min) if humidity_min is defined and humidity_min is not none else '40.0' }}"
-                               step="0.5" min="10.0" max="95.0">
+                               step="0.1" min="{{ '%.1f'|format(humi_limit_min) }}" max="{{ '%.1f'|format(humi_limit_max) }}">
                     </div>
                     <div class="field">
                         <span class="label">{{ t('prog.humi_max_pct') }}</span>
                         <input type="number" id="humidity_max" name="humidity_max" class="inp"
                                value="{{ '%.1f'|format(humidity_max) if humidity_max is defined and humidity_max is not none else '65.0' }}"
-                               step="0.5" min="15.0" max="99.0">
+                               step="0.1" min="{{ '%.1f'|format(humi_limit_min) }}" max="{{ '%.1f'|format(humi_limit_max) }}">
                     </div>
                 </div>
             </div>
@@ -225,7 +231,13 @@
     const MSG_CONFIRM_SWITCH = programmerForm.dataset.msgConfirmSwitch || '';
     const MSG_ERR_TEMP_TIME = programmerForm.dataset.msgErrTempTime || '';
     const MSG_ERR_CONST_MIN_MAX = programmerForm.dataset.msgErrConstMinMax || '';
+    const MSG_ERR_TEMP_RANGE = programmerForm.dataset.msgErrTempRange || '';
     const MSG_ERR_HUMI_MIN_MAX = humidityForm.dataset.msgErrHumiMinMax || '';
+    const MSG_ERR_HUMI_RANGE = humidityForm.dataset.msgErrHumiRange || '';
+    const TEMP_LIMIT_MIN = parseFloat(programmerForm.dataset.tempMin);
+    const TEMP_LIMIT_MAX = parseFloat(programmerForm.dataset.tempMax);
+    const HUMI_LIMIT_MIN = parseFloat(humidityForm.dataset.humiMin);
+    const HUMI_LIMIT_MAX = parseFloat(humidityForm.dataset.humiMax);
     const WEEK_DAYS_ORDER = ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'];
 
     let programmerDirty = false;
@@ -401,14 +413,31 @@
         });
     }
 
+    function isWithinBounds(val, minVal, maxVal) {
+        if (isNaN(val)) return false;
+        if (!isNaN(minVal) && val < minVal) return false;
+        if (!isNaN(maxVal) && val > maxVal) return false;
+        return true;
+    }
+
     function validateForm(event) {
         const chkConst = document.getElementById('flag_const');
         const chkTemp = document.getElementById('flag_temporarily');
+        const chkWeek = document.getElementById('flag_week');
 
         if (chkTemp.checked && chkConst.checked) {
             const timeVal = document.getElementById('temporarily_time').value.trim();
             if (!timeVal || timeVal === '00:00' || timeVal === '0') {
                 alert(MSG_ERR_TEMP_TIME);
+                event.preventDefault();
+                return false;
+            }
+        }
+
+        if (chkTemp.checked) {
+            const tempVal = parseFloat(document.getElementById('temporarily_temp').value);
+            if (!isWithinBounds(tempVal, TEMP_LIMIT_MIN, TEMP_LIMIT_MAX)) {
+                alert(MSG_ERR_TEMP_RANGE);
                 event.preventDefault();
                 return false;
             }
@@ -423,6 +452,24 @@
                 event.preventDefault();
                 return false;
             }
+            if (!isWithinBounds(constMin, TEMP_LIMIT_MIN, TEMP_LIMIT_MAX) ||
+                !isWithinBounds(constMax, TEMP_LIMIT_MIN, TEMP_LIMIT_MAX)) {
+                alert(MSG_ERR_TEMP_RANGE);
+                event.preventDefault();
+                return false;
+            }
+        }
+
+        if (chkWeek.checked && !chkTemp.checked) {
+            const weekTemps = document.querySelectorAll('#weekTable input[name="week_temps"]');
+            for (const inp of weekTemps) {
+                const val = parseFloat(inp.value);
+                if (!isWithinBounds(val, TEMP_LIMIT_MIN, TEMP_LIMIT_MAX)) {
+                    alert(MSG_ERR_TEMP_RANGE);
+                    event.preventDefault();
+                    return false;
+                }
+            }
         }
 
         document.querySelectorAll('#programmerForm input, #programmerForm select, #programmerForm button')
@@ -436,6 +483,7 @@
     }
 
     function validateHumidityForm(event) {
+        const chkHumi = document.getElementById('humidity_programmer');
         const minInp = document.getElementById('humidity_min');
         const maxInp = document.getElementById('humidity_max');
         const minWasDisabled = minInp.disabled;
@@ -449,6 +497,15 @@
             minInp.disabled = minWasDisabled;
             maxInp.disabled = maxWasDisabled;
             alert(MSG_ERR_HUMI_MIN_MAX);
+            event.preventDefault();
+            return false;
+        }
+        if (chkHumi && chkHumi.checked &&
+            (!isWithinBounds(humiMin, HUMI_LIMIT_MIN, HUMI_LIMIT_MAX) ||
+             !isWithinBounds(humiMax, HUMI_LIMIT_MIN, HUMI_LIMIT_MAX))) {
+            minInp.disabled = minWasDisabled;
+            maxInp.disabled = maxWasDisabled;
+            alert(MSG_ERR_HUMI_RANGE);
             event.preventDefault();
             return false;
         }
