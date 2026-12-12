@@ -12,16 +12,6 @@
 {%- if f is defined and f is not none -%}{{ t('common.sensor') if f else t('common.calc') }}{%- endif -%}
 {%- endmacro %}
 
-{# Comparison row: Start / Now (Finish) / Delta #}
-{% macro cmp(label, before, now, diff, cls, d=1) -%}
-<tr>
-    <td>{{ label }}</td>
-    <td>{{ n(before, d) }}</td>
-    <td>{{ n(now, d) }}</td>
-    <td class="{{ cls if cls else 'text-gray' }}">{{ n(diff, d, true) }}</td>
-</tr>
-{%- endmacro %}
-
 {% block title %}{{ t('vent.title') }}{% endblock %}
 
 {% block content %}
@@ -46,7 +36,7 @@
     </div>
 </section>
 
-<!-- Cycle comparison: active cycle or latest completed history (climate-role sensors only) -->
+<!-- Cycle comparison: active cycle or latest completed history (street first + all indoor sensors) -->
 <section class="card">
     <div class="card-head">
         {% if is_history_title or (not vent_active and latest_vent_exists) %}
@@ -56,57 +46,46 @@
         {% endif %}
     </div>
 
-    <table class="t vt">
-        <thead>
-            <tr>
-                <th>{{ t('vent.param') }}</th>
-                <th>{{ t('vent.col_start') }}<b>{{ tm(vent_start_time) }}</b></th>
-                <th>{% if vent_active or not latest_vent_exists %}{{ t('vent.col_now') }}{% else %}{{ t('vent.col_finish') }}{% endif %}<b>{{ tm(vent_now_time) }}</b></th>
-                <th>{{ t('vent.col_delta') }}<b>{{ tm(vent_difference_time) }}</b></th>
-            </tr>
-        </thead>
-        <tbody>
-            {% for row in vent_comparison_rows|default([]) %}
-            {{ cmp(row.label, row.before, row.now, row.diff, row.diff_class, row.decimals) }}
-            {% endfor %}
-        </tbody>
-    </table>
-</section>
-
-<!-- Initial readings (transposed: rows = climate-role sensors, cols = T, RH, AH, DP) -->
-<section class="card">
-    <div class="card-head">
-        <h2 class="card-title">{{ t('vent.initial') }}</h2>
-        <span class="label">{{ t('vent.time') }} <span class="text-blue">{{ tm(vent_start_time) }}</span></span>
+    <div class="heat-cycle-meta vent">
+        <span>{{ t('vent.col_start') }} <b>{{ tm(vent_start_time) }}</b></span>
+        <span>{% if vent_active or not latest_vent_exists %}{{ t('vent.col_now') }}{% else %}{{ t('vent.col_finish') }}{% endif %} <b>{{ tm(vent_now_time) }}</b></span>
+        <span>{{ t('vent.col_delta') }} <b>{{ tm(vent_difference_time) }}</b></span>
     </div>
 
-    <table class="t">
+    <table class="t ht">
         <thead>
             <tr>
+                <th>{{ t('dash.sensor_col') }}</th>
                 <th></th>
-                <th>{{ t('vent.t_col_html')|safe }}</th>
-                <th>{{ t('vent.rh_col_html')|safe }}</th>
-                <th>{{ t('vent.ah_col_html')|safe }}</th>
-                <th>{{ t('vent.dp_col_html')|safe }}</th>
+                <th>{{ t('dash.temp_col_html')|safe }}</th>
+                <th>{{ t('dash.rh_col_html')|safe }}</th>
+                <th>{{ t('dash.ah_col_html')|safe }}</th>
             </tr>
         </thead>
+        {% for s in vent_sensor_rows|default([]) %}
         <tbody>
-            {% for s in vent_initial_rows|default([]) %}
             <tr>
-                <td>{{ s.name }}{% if src(s.sensor_or_calc) %}<small>{{ src(s.sensor_or_calc) }}</small>{% endif %}</td>
-                <td>{{ n(s.temp) }}</td>
-                <td>{{ n(s.humi) }}</td>
-                <td>{{ n(s.a_humi, 2) }}</td>
-                <td>{{ n(s.dp) }}</td>
+                <td rowspan="3">{{ s.name }}{% if src(s.sensor_or_calc) %}<small>{{ src(s.sensor_or_calc) }}</small>{% endif %}</td>
+                <td class="text-blue">{{ t('vent.col_start') }}</td>
+                <td>{{ n(s.start.temp) }}</td>
+                <td>{{ n(s.start.humi) }}</td>
+                <td>{{ n(s.start.a_humi, 2) }}</td>
             </tr>
-            {% endfor %}
+            <tr>
+                <td>{% if vent_active or not latest_vent_exists %}{{ t('vent.col_now') }}{% else %}{{ t('vent.col_finish') }}{% endif %}</td>
+                <td>{{ n(s.now.temp) }}</td>
+                <td>{{ n(s.now.humi) }}</td>
+                <td>{{ n(s.now.a_humi, 2) }}</td>
+            </tr>
+            <tr>
+                <td class="text-gray">{{ t('vent.col_delta') }}</td>
+                <td class="{{ s.diff.temp_class }}">{{ n(s.diff.temp, 1, true) }}</td>
+                <td class="{{ s.diff.humi_class }}">{{ n(s.diff.humi, 1, true) }}</td>
+                <td class="{{ s.diff.a_humi_class }}">{{ n(s.diff.a_humi, 2, true) }}</td>
+            </tr>
         </tbody>
+        {% endfor %}
     </table>
-
-    <div class="foot">
-        <span>{{ t('dash.vent_short') }}</span>
-        <b>{{ n(before_humidity_difference if before_humidity_difference is defined else 0, 2) }} {{ t('unit.gm3') }}</b>
-    </div>
 </section>
 
 {% endblock %}
