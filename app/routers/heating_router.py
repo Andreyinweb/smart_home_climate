@@ -17,7 +17,6 @@ from app.dependencies import (
 )
 from app.services import branch_service
 from app.services.climate_service import (
-    calculate_climate_metrics,
     get_time_difference_str,
     safe_diff,
 )
@@ -28,8 +27,6 @@ api_log = logging.getLogger("api_app.routers.heating")
 router = APIRouter(
     tags=["Heating"],
 )
-
-_CLIMATE_ROLES = ("temperature", "humidity", "temperature_humidity")
 
 
 def _get_diff_class(
@@ -90,15 +87,6 @@ def _diff_or_none(
     if a is None or b is None:
         return None
     return safe_diff(a, b)
-
-
-def _is_climate_display_sensor(sensor: Dict[str, Any], include_street: bool) -> bool:
-    """Return True if sensor participates in heating comparison tables (excludes monitor)."""
-    sid = int(sensor["id"])
-    role = sensor.get("role")
-    if sid == 1 or role == "street":
-        return include_street
-    return sid >= 2 and role in _CLIMATE_ROLES
 
 
 def _select_main_temp_sensor_id(
@@ -221,63 +209,53 @@ async def _load_heating_context(
         )
         heat_difference_time = "—"
 
-    heat_comparison_rows: List[Dict[str, Any]] = []
-    heat_initial_rows: List[Dict[str, Any]] = []
+    heat_sensor_rows: List[Dict[str, Any]] = []
 
     for s in active_sensors:
         sid = int(s["id"])
-        name = s["name"]
-        if _is_climate_display_sensor(s, include_street=False):
-            for suffix, unit_label, threshold, pos_green, dec in (
-                ("temp", t("unit.temp_c"), 0.1, True, 1),
-                ("humi", t("unit.rh_pct"), 0.5, False, 1),
-                ("a_humi", t("unit.ah_gm3"), 0.1, False, 2),
-            ):
-                col = f"{suffix}_{sid}"
-                before_val = heat_before.get(col) if heat_before else None
-                now_val = heat_after.get(col) if heat_after else None
-                diff_val = _diff_or_none(heat_after, heat_before, col)
-                heat_comparison_rows.append(
-                    {
-                        "label": f"{name} {unit_label}",
-                        "before": before_val,
-                        "now": now_val,
-                        "diff": diff_val,
-                        "diff_class": _get_diff_class(
-                            diff_val, threshold, pos_green=pos_green
-                        ),
-                        "decimals": dec,
-                    }
-                )
+        if sid < 2 or s.get("role") == "street":
+            continue
 
-        if _is_climate_display_sensor(s, include_street=True):
-            heat_initial_rows.append(
-                {
-                    "id": sid,
-                    "name": name,
-                    "sensor_or_calc": (
-                        heat_before.get(f"sensor_or_calc_{sid}")
-                        if heat_before
-                        else None
-                    ),
-                    "temp": heat_before.get(f"temp_{sid}") if heat_before else None,
-                    "humi": heat_before.get(f"humi_{sid}") if heat_before else None,
-                    "a_humi": heat_before.get(f"a_humi_{sid}") if heat_before else None,
-                    "dp": heat_before.get(f"dp_{sid}") if heat_before else None,
-                }
-            )
+        t_col, h_col, ah_col = f"temp_{sid}", f"humi_{sid}", f"a_humi_{sid}"
+        t_before = heat_before.get(t_col) if heat_before else None
+        h_before = heat_before.get(h_col) if heat_before else None
+        ah_before = heat_before.get(ah_col) if heat_before else None
 
-    before_humidity_difference = 0.0
-    if heat_before:
-        before_metrics = calculate_climate_metrics(
-            sensor_data=heat_before,
-            sys_settings=sys_settings,
-            sensors=active_sensors,
-            row_id=heat_before.get("id"),
-            cache=False,
-            heating_row=latest_heating_table,
+        t_now = heat_after.get(t_col) if heat_after else None
+        h_now = heat_after.get(h_col) if heat_after else None
+        ah_now = heat_after.get(ah_col) if heat_after else None
+
+        t_diff = _diff_or_none(heat_after, heat_before, t_col)
+        h_diff = _diff_or_none(heat_after, heat_before, h_col)
+        ah_diff = _diff_or_none(heat_after, heat_before, ah_col)
+
+        heat_sensor_rows.append(
+            {
+                "id": sid,
+                "name": s["name"],
+                "sensor_or_calc": (
+                    heat_after.get(f"sensor_or_calc_{sid}") if heat_after else None
+                ),
+                "start": {
+                    "temp": t_before,
+                    "humi": h_before,
+                    "a_humi": ah_before,
+                },
+                "now": {
+                    "temp": t_now,
+                    "humi": h_now,
+                    "a_humi": ah_now,
+                },
+                "diff": {
+                    "temp": t_diff,
+                    "temp_class": _get_diff_class(t_diff, 0.1, pos_green=True),
+                    "humi": h_diff,
+                    "humi_class": _get_diff_class(h_diff, 0.5, pos_green=False),
+                    "a_humi": ah_diff,
+                    "a_humi_class": _get_diff_class(ah_diff, 0.1, pos_green=False),
+                },
+            }
         )
-        before_humidity_difference = before_metrics.get("humidity_difference", 0.0)
 
     if heat_active:
         btn_start_class, btn_stop_class = "btn-disabled", "btn-stop"
@@ -311,9 +289,7 @@ async def _load_heating_context(
             "heat_start_time": heat_start_str,
             "heat_now_time": heat_now_str,
             "heat_difference_time": heat_difference_time,
-            "heat_comparison_rows": heat_comparison_rows,
-            "heat_initial_rows": heat_initial_rows,
-            "before_humidity_difference": before_humidity_difference,
+            "heat_sensor_rows": heat_sensor_rows,
             "branches": branches,
             "branch_has_stats": branch_has_stats,
             "branch_error_message": branch_error_message,
