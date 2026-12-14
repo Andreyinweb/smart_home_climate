@@ -50,6 +50,7 @@ class GasRecordSchema(BaseModel):
 
     id: int = Field(ge=1)
     timestamp: str
+    name_id: Optional[int] = None
     start_of_month_gas_meter: Optional[float] = None
     gas_meter: Optional[float] = None
     coolant_temp: Optional[float] = None

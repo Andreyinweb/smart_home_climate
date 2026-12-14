@@ -77,6 +77,7 @@ exec 3>&1 4>&2 5<&0
 DIR_PATH="$PWD"
 ENV_FILE="$DIR_PATH/.env"
 ENV_TXT="$DIR_PATH/run/env.txt"
+SCRIPT_FILE="$DIR_PATH/run/script_run.py"
 CALC_FILE="$DIR_PATH/run/initial_calculations.py"
 SEP_LINE='########################## Optional variables / Необовʼязкові змінні ##########################'
 RE_SEP='^[[:space:]]*#{10,}'
@@ -1311,6 +1312,10 @@ echo "################################----------- run_program.py ###############
 note "RUN migrator.py"
 echo "################################----------- migrator.py #############################"
 "$PY" run/migrator.py
+
+note "RUN script_run.py"
+echo "################################----------- script_run.py #############################"
+PYTHONPATH="$DIR_PATH${PYTHONPATH:+:$PYTHONPATH}" "$PY" "$SCRIPT_FILE"
 
 # Option -calc: calculation, then continue to main.py (no exit)
 # Параметр -calc: розрахунок, потім продовження до main.py (без виходу)

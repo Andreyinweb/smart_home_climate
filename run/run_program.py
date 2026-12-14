@@ -165,6 +165,7 @@ TABLE_SENSOR_DATA_TABLE = [
 GAS_TABLE = [
     "id INTEGER PRIMARY KEY REFERENCES table_sensor_data(id) ON DELETE CASCADE",
     "timestamp TEXT NOT NULL",
+    "name_id INTEGER",
     "start_of_month_gas_meter REAL",
     "gas_meter REAL",
     "coolant_temp REAL",

@@ -108,11 +108,10 @@ async def get_graphs_data_api(
         date_to=date_to,
         target_date=target_date,
         target_month=target_month,
-        max_points=550,
+        max_points=1200,
         legacy_mode=False,
     )
     return JSONResponse(
         content=payload,
         headers={"Cache-Control": "no-store"},
     )
-

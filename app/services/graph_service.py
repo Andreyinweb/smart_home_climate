@@ -274,7 +274,10 @@ def extract_event_spans(
         return timestamps[min(pos, len(timestamps) - 1)]
 
     def load_kind(sql: str, status_col: str, stop_col: str) -> List[Tuple[str, str]]:
-        raw = crud.query_sync(sql, (max_id,), conn=conn, log_to_api=True)
+        try:
+            raw = crud.query_sync(sql, (max_id,), conn=conn, log_to_api=True)
+        except sqlite3.OperationalError:
+            return []
         spans: List[Tuple[str, str]] = []
         for s_id, e_id in _compute_period_bounds(raw, status_col, stop_col):
             if e_id is not None and e_id < min_id:
@@ -306,13 +309,19 @@ def downsample_rows(
     Lightweight O(N) bucket extrema downsampler.
 
     Always preserves the first/last points, event transition boundaries, and
-    bucket min/max peaks across active numeric series while bounding total count.
+    bucket min/max peaks across active numeric series evenly over the entire
+    range while bounding total count to max_points.
     """
     total = len(data_rows)
     if total <= max_points or max_points < 4:
         return data_rows
 
-    keys = list(series_keys)
+    keys = [
+        k
+        for k in series_keys
+        if any(row.get(k) is not None for row in data_rows)
+    ]
+
     mandatory: set[int] = {0, total - 1}
     if boundary_ids:
         for idx, row in enumerate(data_rows):
@@ -322,50 +331,71 @@ def downsample_rows(
 
     if len(mandatory) >= max_points:
         kept = sorted(mandatory)
-        step = len(kept) / max_points
-        return [data_rows[kept[int(i * step)]] for i in range(max_points - 1)] + [
-            data_rows[-1]
-        ]
+        step = (len(kept) - 1) / (max_points - 1)
+        return [data_rows[kept[round(i * step)]] for i in range(max_points)]
 
     remaining_budget = max_points - len(mandatory)
-    n_buckets = max(1, remaining_budget // 2)
-    bucket_size = total / n_buckets
-
     selected = set(mandatory)
-    for b in range(n_buckets):
-        start_i = int(b * bucket_size)
-        end_i = min(total, int((b + 1) * bucket_size))
-        if start_i >= end_i:
-            continue
 
-        for key in keys:
-            min_idx: Optional[int] = None
-            max_idx: Optional[int] = None
-            min_val: Optional[float] = None
-            max_val: Optional[float] = None
-            for i in range(start_i, end_i):
-                val = data_rows[i].get(key)
-                if val is None:
-                    continue
-                fval = float(val)
-                if min_val is None or fval < min_val:
-                    min_val, min_idx = fval, i
-                if max_val is None or fval > max_val:
-                    max_val, max_idx = fval, i
-            if min_idx is not None:
-                selected.add(min_idx)
-            if max_idx is not None:
-                selected.add(max_idx)
+    if keys:
+        # Budget 2 extrema per active series per bucket so all buckets across [0, total)
+        # are sampled evenly without exhausting max_points halfway through the range.
+        points_per_bucket = max(2, 2 * len(keys))
+        n_buckets = max(1, remaining_budget // points_per_bucket)
+        bucket_size = total / n_buckets
 
-        if len(selected) >= max_points:
-            break
+        for b in range(n_buckets):
+            start_i = int(b * bucket_size)
+            end_i = min(total, int((b + 1) * bucket_size))
+            if start_i >= end_i:
+                continue
+
+            for key in keys:
+                min_idx: Optional[int] = None
+                max_idx: Optional[int] = None
+                min_val: Optional[float] = None
+                max_val: Optional[float] = None
+                for i in range(start_i, end_i):
+                    val = data_rows[i].get(key)
+                    if val is None:
+                        continue
+                    fval = float(val)
+                    if min_val is None or fval < min_val:
+                        min_val, min_idx = fval, i
+                    if max_val is None or fval > max_val:
+                        max_val, max_idx = fval, i
+                if min_idx is not None:
+                    selected.add(min_idx)
+                if max_idx is not None:
+                    selected.add(max_idx)
+
+    # Evenly top up unused budget when sensors share peak timestamps or are sparse.
+    if len(selected) < max_points:
+        spare = max_points - len(selected)
+        step = (total - 1) / (spare + 1)
+        for j in range(1, spare + 1):
+            if len(selected) >= max_points:
+                break
+            idx = round(j * step)
+            if 0 <= idx < total:
+                selected.add(idx)
 
     indices = sorted(selected)
     if len(indices) > max_points:
-        head, tail = indices[0], indices[-1]
-        middle = indices[1:-1]
-        step = len(middle) / (max_points - 2)
-        indices = [head] + [middle[int(i * step)] for i in range(max_points - 2)] + [tail]
+        opt = [i for i in indices if i not in mandatory]
+        keep_opt = max(0, max_points - len(mandatory))
+        if keep_opt == 0:
+            kept = sorted(mandatory)
+            step = (len(kept) - 1) / (max_points - 1)
+            indices = [kept[round(i * step)] for i in range(max_points)]
+        elif len(opt) > keep_opt:
+            step = (len(opt) - 1) / (keep_opt - 1) if keep_opt > 1 else 0
+            chosen_opt = (
+                [opt[len(opt) // 2]]
+                if keep_opt == 1
+                else [opt[round(i * step)] for i in range(keep_opt)]
+            )
+            indices = sorted(mandatory | set(chosen_opt))
 
     return [data_rows[i] for i in indices]
 
@@ -793,4 +823,3 @@ async def get_initial_page_bounds(
         )
 
     return await asyncio.to_thread(_resolve)
-

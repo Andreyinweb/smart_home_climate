@@ -43,7 +43,7 @@ from app.services.gas_service import GasEngineService
 # True  -> clear existing calculated columns (a_humi/dp, period_link_stats, calculated gas cols)
 #          and recalculate from scratch (temp, humi, gas_meter, tariffs, and NULL start_of_month are kept).
 # False -> fill only empty (NULL) calculated cells and missing period_link_stats rows.
-OVERWRITE_EXISTING: bool = False
+OVERWRITE_EXISTING: bool = True
 
 # Tables included in recalculation. Comment out (#) any entry to skip it.
 TABLES_TO_RECALCULATE: List[str] = [
@@ -84,6 +84,9 @@ MESSAGES: Dict[str, Dict[str, str]] = {
         "gas_empty": "  [Info] gas_table is empty.",
         "gas_cleared": "  [-] Cleared calculated columns in gas_table (OVERWRITE_EXISTING=True).",
         "gas_skip_null_meter": "  [Warning] Row id={id} skipped: gas_meter is NULL.",
+        "gas_missing_schema_name_id": "Column 'name_id' is missing in gas_table.",
+        "gas_missing_name_id": "Row id={id} in gas_table has empty or invalid name_id.",
+        "gas_missing_sensor_col": "Row id={id} references name_id={name_id}, but column temp_{name_id} is missing in table_sensor_data.",
         "gas_done": "  [+] gas_table: scanned {total} row(s), updated {updated} row(s), skipped {skipped}.",
         "fatal_error": "[Critical error] Recalculation failed and rolled back: {error}",
     },
@@ -108,6 +111,9 @@ MESSAGES: Dict[str, Dict[str, str]] = {
         "gas_empty": "  [Инфо] Таблица gas_table пуста.",
         "gas_cleared": "  [-] Очищены расчётные поля gas_table (OVERWRITE_EXISTING=True).",
         "gas_skip_null_meter": "  [Предупреждение] Строка id={id} пропущена: gas_meter равен NULL.",
+        "gas_missing_schema_name_id": "В таблице gas_table отсутствует колонка 'name_id'.",
+        "gas_missing_name_id": "В строке gas_table id={id} не заполнено или некорректно поле name_id.",
+        "gas_missing_sensor_col": "Строка gas_table id={id} ссылается на name_id={name_id}, но колонка temp_{name_id} отсутствует в table_sensor_data.",
         "gas_done": "  [+] gas_table: проверено {total} строк, обновлено {updated} строк, пропущено {skipped}.",
         "fatal_error": "[Критическая ошибка] Пересчёт прерван и откачен: {error}",
     },
@@ -132,6 +138,9 @@ MESSAGES: Dict[str, Dict[str, str]] = {
         "gas_empty": "  [Інфо] Таблица gas_table порожня.",
         "gas_cleared": "  [-] Очищено розрахункові поля gas_table (OVERWRITE_EXISTING=True).",
         "gas_skip_null_meter": "  [Попередження] Рядок id={id} пропущено: gas_meter дорівнює NULL.",
+        "gas_missing_schema_name_id": "У таблиці gas_table відсутній стовпець 'name_id'.",
+        "gas_missing_name_id": "У рядку gas_table id={id} не заповнено або некоректне поле name_id.",
+        "gas_missing_sensor_col": "Рядок gas_table id={id} посилається на name_id={name_id}, але стовпець temp_{name_id} відсутній у table_sensor_data.",
         "gas_done": "  [+] gas_table: перевірено {total} рядків, оновлено {updated} рядків, пропущено {skipped}.",
         "fatal_error": "[Критична помилка] Перерахунок перервано та відкочено: {error}",
     },
@@ -156,6 +165,9 @@ MESSAGES: Dict[str, Dict[str, str]] = {
         "gas_empty": "  [Info] Tabelle gas_table ist leer.",
         "gas_cleared": "  [-] Berechnete Felder in gas_table zurückgesetzt (OVERWRITE_EXISTING=True).",
         "gas_skip_null_meter": "  [Warnung] Zeile id={id} übersprungen: gas_meter ist NULL.",
+        "gas_missing_schema_name_id": "Spalte 'name_id' fehlt in gas_table.",
+        "gas_missing_name_id": "Zeile id={id} in gas_table hat eine leere oder ungültige name_id.",
+        "gas_missing_sensor_col": "Zeile id={id} verweist auf name_id={name_id}, aber Spalte temp_{name_id} fehlt in table_sensor_data.",
         "gas_done": "  [+] gas_table: {total} Zeilen geprüft, {updated} aktualisiert, {skipped} übersprungen.",
         "fatal_error": "[Kritischer Fehler] Neuberechnung fehlgeschlagen und zurückgesetzt: {error}",
     },
@@ -649,6 +661,9 @@ def recalculate_gas_table(conn: sqlite3.Connection, overwrite: bool) -> None:
         return
 
     gas_col_set = set(gas_cols)
+    if "name_id" not in gas_col_set:
+        raise ValueError(msg("gas_missing_schema_name_id"))
+
     if overwrite:
         cols_to_clear = [c for c in _GAS_CALCULATED_COLS if c in gas_col_set]
         if cols_to_clear:
@@ -657,10 +672,10 @@ def recalculate_gas_table(conn: sqlite3.Connection, overwrite: bool) -> None:
             print(msg("gas_cleared"))
 
     default_price, default_hw, default_start_meter = _read_default_gas_params(conn)
-    street_id, indoor_id = GasEngineService._resolve_sensor_ids_sync(conn)
+    street_id, _ = GasEngineService._resolve_sensor_ids_sync(conn)
     tsd_col_set = set(_table_columns(conn, "table_sensor_data"))
     street_idx = _build_temp_index(conn, tsd_col_set, street_id)
-    indoor_idx = _build_temp_index(conn, tsd_col_set, indoor_id)
+    indoor_index_cache: Dict[int, Optional[_TempSeriesIndex]] = {}
 
     rows = crud.query_sync(
         "SELECT * FROM gas_table ORDER BY timestamp ASC, id ASC;", conn=conn
@@ -680,6 +695,26 @@ def recalculate_gas_table(conn: sqlite3.Connection, overwrite: bool) -> None:
             print(msg("gas_skip_null_meter", id=row_id))
             skipped_count += 1
             continue
+
+        raw_name_id = row.get("name_id")
+        if raw_name_id is None or isinstance(raw_name_id, bool):
+            raise ValueError(msg("gas_missing_name_id", id=row_id))
+        try:
+            row_indoor_id = int(raw_name_id)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(msg("gas_missing_name_id", id=row_id)) from exc
+        if row_indoor_id < 2:
+            raise ValueError(msg("gas_missing_name_id", id=row_id))
+        if f"temp_{row_indoor_id}" not in tsd_col_set:
+            raise ValueError(
+                msg("gas_missing_sensor_col", id=row_id, name_id=row_indoor_id)
+            )
+
+        if row_indoor_id not in indoor_index_cache:
+            indoor_index_cache[row_indoor_id] = _build_temp_index(
+                conn, tsd_col_set, row_indoor_id
+            )
+        indoor_idx = indoor_index_cache[row_indoor_id]
 
         gas_meter = float(raw_meter)
         ym = ts_str[:7]
@@ -708,7 +743,11 @@ def recalculate_gas_table(conn: sqlite3.Connection, overwrite: bool) -> None:
             start_gas = float(prev_row["gas_meter"])
             month_start_cache[ym] = start_gas
         else:
-            start_gas = default_start_meter
+            start_gas = (
+                default_start_meter
+                if default_start_meter <= gas_meter
+                else gas_meter
+            )
             month_start_cache[ym] = start_gas
 
         avg_street = (
@@ -751,6 +790,7 @@ def recalculate_gas_table(conn: sqlite3.Connection, overwrite: bool) -> None:
         full_record = GasEngineService.calculate_full_record(
             record_id=row_id,
             timestamp_str=ts_str,
+            name_id=row_indoor_id,
             gas_meter=gas_meter,
             start_of_month_gas_meter=start_gas,
             price_gas=row_price,
@@ -768,8 +808,11 @@ def recalculate_gas_table(conn: sqlite3.Connection, overwrite: bool) -> None:
 
         row_patch: Dict[str, Any] = {"id": row_id}
         for col, new_val in full_record.items():
-            # Never touch primary gas_meter or start_of_month_gas_meter (preserve NULL if NULL).
-            if col in ("id", "timestamp", "gas_meter", "start_of_month_gas_meter") or col not in gas_col_set:
+            # Never touch primary gas_meter, name_id, or start_of_month_gas_meter (preserve NULL if NULL).
+            if (
+                col in ("id", "timestamp", "name_id", "gas_meter", "start_of_month_gas_meter")
+                or col not in gas_col_set
+            ):
                 continue
             cur_val = row.get(col)
             if cur_val is None and new_val is not None:

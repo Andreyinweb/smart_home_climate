@@ -652,6 +652,7 @@ class GasEngineService:
         *,
         record_id: int,
         timestamp_str: str,
+        name_id: Optional[int] = None,
         gas_meter: float,
         start_of_month_gas_meter: float,
         price_gas: float,
@@ -676,10 +677,10 @@ class GasEngineService:
 
         street_val = round(avg_street_temp, 2) if avg_street_temp is not None else None
         indoor_val = round(avg_indoor_temp, 2) if avg_indoor_temp is not None else None
-        delta_t = round(
-            (indoor_val if indoor_val is not None else 0.0)
-            - (street_val if street_val is not None else 0.0),
-            2,
+        delta_t: Optional[float] = (
+            round(indoor_val - street_val, 2)
+            if street_val is not None and indoor_val is not None
+            else None
         )
 
         if hours_passed > 0:
@@ -705,10 +706,11 @@ class GasEngineService:
                 gas_heating_month / float(boiler_hours_month), 3
             )
 
-        if delta_t != 0.0:
-            coefficient_gas = round(gas_per_month / delta_t, 3)
-        else:
-            coefficient_gas = 0.0
+        coefficient_gas: Optional[float] = None
+        if delta_t is not None:
+            coefficient_gas = (
+                round(gas_per_month / delta_t, 3) if delta_t > 0.0 else 0.0
+            )
 
         cost_of_gas = round(gas_difference * price_gas, 2)
 
@@ -759,7 +761,7 @@ class GasEngineService:
                 delta_t_interval = round(
                     float(interval_indoor_temp) - float(interval_street_temp), 2
                 )
-                if delta_t_interval != 0.0:
+                if delta_t_interval > 0.0:
                     interval_gas_per_month = gas_interval_hour * 24 * days_in_month
                     interval_coefficient_gas = round(
                         interval_gas_per_month / delta_t_interval, 3
@@ -770,6 +772,7 @@ class GasEngineService:
         return {
             "id": record_id,
             "timestamp": timestamp_str,
+            "name_id": name_id,
             "start_of_month_gas_meter": start_of_month_gas_meter,
             "gas_meter": gas_meter,
             "coolant_temp": (
@@ -1020,6 +1023,22 @@ class GasEngineService:
             street_id, indoor_id = self._resolve_sensor_ids_sync(conn)
             sensor_columns = self._get_table_columns_sync(conn, "table_sensor_data")
 
+            if indoor_id is None:
+                api_log.warning("Gas update rejected: no indoor temperature sensor resolved.")
+                raise ValueError(t("gas.err_no_indoor_sensor"))
+
+            indoor_temp_col = f"temp_{indoor_id}"
+            if (
+                indoor_temp_col not in sensor_columns
+                or latest_sensor.get(indoor_temp_col) is None
+            ):
+                api_log.warning(
+                    "Gas update rejected: indoor sensor #%s has no temperature at cycle id=%s.",
+                    indoor_id,
+                    sensor_id,
+                )
+                raise ValueError(t("gas.err_no_indoor_temp", sensor_id=indoor_id))
+
             rolling_prev: Optional[Dict[str, Any]] = None
             if start_of_month_input is not None and existing_other_month_records:
                 first_recalc_id = int(existing_other_month_records[0]["id"])
@@ -1038,11 +1057,25 @@ class GasEngineService:
                     rec_gas_meter = float(rec.get("gas_meter", 0.0))
                     rec_month_start = f"{rec_ts[:7]}-01 00:00:00"
 
+                    raw_rec_name_id = rec.get("name_id")
+                    if raw_rec_name_id is None or isinstance(raw_rec_name_id, bool):
+                        api_log.error(
+                            "Gas month recalculation failed: record id=%s has missing name_id.",
+                            rec_id,
+                        )
+                        raise ValueError(t("gas.err_missing_name_id", record_id=rec_id))
+                    try:
+                        rec_indoor_id = int(raw_rec_name_id)
+                    except (TypeError, ValueError) as exc:
+                        raise ValueError(t("gas.err_missing_name_id", record_id=rec_id)) from exc
+                    if rec_indoor_id < 2:
+                        raise ValueError(t("gas.err_missing_name_id", record_id=rec_id))
+
                     rec_avg_street = self._query_avg_temp_sync(
                         conn, sensor_columns, street_id, rec_month_start, rec_ts
                     )
                     rec_avg_indoor = self._query_avg_temp_sync(
-                        conn, sensor_columns, indoor_id, rec_month_start, rec_ts
+                        conn, sensor_columns, rec_indoor_id, rec_month_start, rec_ts
                     )
 
                     prev_ts = (
@@ -1070,7 +1103,7 @@ class GasEngineService:
                         rec_int_indoor = self._query_avg_temp_sync(
                             conn,
                             sensor_columns,
-                            indoor_id,
+                            rec_indoor_id,
                             prev_ts,
                             rec_ts,
                             inclusive_start=False,
@@ -1088,6 +1121,7 @@ class GasEngineService:
                     updated_rec = self.calculate_full_record(
                         record_id=rec_id,
                         timestamp_str=rec_ts,
+                        name_id=rec_indoor_id,
                         gas_meter=rec_gas_meter,
                         start_of_month_gas_meter=start_gas,
                         price_gas=price_gas,
@@ -1159,6 +1193,7 @@ class GasEngineService:
             record_to_write = self.calculate_full_record(
                 record_id=sensor_id,
                 timestamp_str=timestamp_str,
+                name_id=indoor_id,
                 gas_meter=gas_meter,
                 start_of_month_gas_meter=start_gas,
                 price_gas=price_gas,
@@ -1187,6 +1222,7 @@ class GasEngineService:
                 record_to_write = self.calculate_full_record(
                     record_id=sensor_id,
                     timestamp_str=timestamp_str,
+                    name_id=indoor_id,
                     gas_meter=gas_meter,
                     start_of_month_gas_meter=start_gas,
                     price_gas=price_gas,
@@ -1234,7 +1270,7 @@ class GasEngineService:
         )
 
     async def get_gas_table_context(self) -> Dict[str, Any]:
-        """Prepare context for the /gas/table page (latest full 22-column record + branch K_i)."""
+        """Prepare context for the /gas/table page (latest full record + sensor name + branch K_i)."""
         sys_settings = await get_settings_db(log_to_api=True)
         website_return_time = getattr(
             sys_settings, "website_return_time", settings.website_return_time
@@ -1243,10 +1279,29 @@ class GasEngineService:
         latest_gas_rows = await db.get("gas_table", log_to_api=True)
         latest_gas = latest_gas_rows[0] if latest_gas_rows else None
         gas_data = dict(latest_gas) if latest_gas else {}
+
+        name_id_display: Optional[str] = None
+        raw_name_id = gas_data.get("name_id")
+        if raw_name_id is not None and not isinstance(raw_name_id, bool):
+            try:
+                nid = int(raw_name_id)
+                sensor_rows = await db.get(
+                    "name_sensor", pk=nid, pk_col="id", log_to_api=False
+                )
+                sensor_name = (
+                    str(sensor_rows[0].get("name") or "").strip()
+                    if sensor_rows
+                    else ""
+                )
+                name_id_display = f"#{nid} · {sensor_name}" if sensor_name else f"#{nid}"
+            except (TypeError, ValueError):
+                name_id_display = str(raw_name_id)
+
         branch_info = await asyncio.to_thread(self._load_branch_analytics_sync)
 
         return {
             "website_return_time": website_return_time,
             "gas_data": gas_data,
+            "name_id_display": name_id_display,
             **branch_info,
         }

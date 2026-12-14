@@ -7,6 +7,7 @@
 {% set fields = [
     ('id', t('gas.field_id')),
     ('timestamp', t('gas.field_timestamp')),
+    ('name_id', t('gas.field_name_id')),
     ('start_of_month_gas_meter', t('gas.field_start_of_month_gas_meter')),
     ('gas_meter', t('gas.field_gas_meter')),
     ('coolant_temp', t('gas.field_coolant_temp')),
@@ -44,7 +45,7 @@
     <table class="t kv">
         <tbody>
             {% for key, label in fields %}
-            {% set v = gas_data.get(key) %}
+            {% set v = name_id_display if key == 'name_id' and name_id_display is defined and name_id_display else gas_data.get(key) %}
             <tr>
                 <td>{{ label }}<small>{{ key }}</small></td>
                 <td>{{ v if v is defined and v is not none and v != '' else '—' }}</td>
