@@ -43,7 +43,7 @@ from app.services.gas_service import GasEngineService
 # True  -> clear existing calculated columns (a_humi/dp, period_link_stats, calculated gas cols)
 #          and recalculate from scratch (temp, humi, gas_meter, tariffs, and NULL start_of_month are kept).
 # False -> fill only empty (NULL) calculated cells and missing period_link_stats rows.
-OVERWRITE_EXISTING: bool = True
+OVERWRITE_EXISTING: bool = False
 
 # Tables included in recalculation. Comment out (#) any entry to skip it.
 TABLES_TO_RECALCULATE: List[str] = [

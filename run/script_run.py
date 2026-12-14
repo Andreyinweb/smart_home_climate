@@ -18,7 +18,7 @@ Current task:
 # ==============================================================================
 
 # Set to True to enable execution; keep False to bypass this script on startup.
-SCRIPT_ENABLED: bool = True
+SCRIPT_ENABLED: bool = False
 
 # Priority list of indoor sensor IDs (name_sensor.id):
 #   3 = Спальня (Bedroom), 2 = Подвал (Basement), 4 = Кухня (Kitchen).
