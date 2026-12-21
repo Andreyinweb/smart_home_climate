@@ -8,11 +8,7 @@ import math
 import sqlite3
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Set, Tuple
-
-try:
-    import numpy as np
-except ImportError:
-    np = None  # Pure-Python linear solver fallback is used when NumPy is absent.
+import numpy as np
 
 from app.core.config import settings
 from app.core.db_settings import get_settings_db
