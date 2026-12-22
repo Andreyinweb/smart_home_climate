@@ -16,7 +16,9 @@ import ast
 import json
 import os
 import re
+import shutil
 import sqlite3
+import tempfile
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -25,7 +27,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 import run_program
 
 
-################################## Table groups / Групи таблиць ##################################
+################################## Table groups ##################################
 
 PRIMARY_TABLE = "table_sensor_data"
 STATS_TABLE = "period_link_stats"
@@ -70,9 +72,10 @@ SENSOR_COLUMN_TYPES: Dict[str, str] = {
 }
 
 _TS_IN_NAME = re.compile(r"_(\d{8})_(\d{6})$")
+_DB_VER_PREFIX = re.compile(r"^(\d+)_(\d+)_(\d+)_")
 
 
-####################################### Language / Мова #######################################
+####################################### Language #######################################
 
 CURRENT_LANGUAGE = run_program.CURRENT_LANGUAGE
 DEFAULT_LANGUAGE = run_program.DEFAULT_LANGUAGE
@@ -85,6 +88,8 @@ MESSAGES = {
         "backup_list_extra": "[Info] BACKUP_LIST: extra sources: {count}",
         "no_backup_files": "[Info] No backup files found to migrate.",
         "backups_found": "[Info] Backup files found: {count}",
+        "backup_skipped_version": "[Skip] Incompatible or unversioned DB file (expected major {major}_): {file}",
+        "target_major_invalid": "[Error] Invalid VERSION='{version}' for migration compatibility check.",
         "tables_to_migrate": "[Info] Dependent history tables for chronological migration ({count}): {tables}",
         "ts_map_ready": "[Info] Cache timestamp -> ID built ({count} entries).",
         "db_critical_error": "[Critical error] Failed to connect to the target database: {error}",
@@ -129,6 +134,8 @@ MESSAGES = {
         "backup_list_extra": "[Инфо] BACKUP_LIST: дополнительных источников: {count}",
         "no_backup_files": "[Инфо] В директории резервных копий нет файлов для миграции.",
         "backups_found": "[Инфо] Найдено файлов резервных копий: {count}",
+        "backup_skipped_version": "[Пропуск] Несовместимый или без версии файл БД (ожидается мажорная версия {major}_): {file}",
+        "target_major_invalid": "[Ошибка] Некорректная VERSION='{version}' для проверки совместимости миграции.",
         "tables_to_migrate": "[Инфо] Зависимые таблицы истории для хронологической миграции ({count}): {tables}",
         "ts_map_ready": "[Инфо] Кэш timestamp -> ID сформирован ({count} записей в карте).",
         "db_critical_error": "[Критическая ошибка] Ошибка подключения к основной базе данных: {error}",
@@ -173,6 +180,8 @@ MESSAGES = {
         "backup_list_extra": "[Інфо] BACKUP_LIST: додаткових джерел: {count}",
         "no_backup_files": "[Інфо] У каталозі резервних копій немає файлів для міграції.",
         "backups_found": "[Інфо] Знайдено файлів резервних копій: {count}",
+        "backup_skipped_version": "[Пропуск] Несумісний або без версії файл БД (очікується мажорна версія {major}_): {file}",
+        "target_major_invalid": "[Помилка] Некоректна VERSION='{version}' для перевірки сумісності міграції.",
         "tables_to_migrate": "[Інфо] Залежні таблиці історії для хронологічної міграції ({count}): {tables}",
         "ts_map_ready": "[Інфо] Кеш timestamp -> ID сформовано ({count} записів у мапі).",
         "db_critical_error": "[Критична помилка] Помилка підключення до основної бази даних: {error}",
@@ -217,6 +226,8 @@ MESSAGES = {
         "backup_list_extra": "[Info] BACKUP_LIST: zusätzliche Quellen: {count}",
         "no_backup_files": "[Info] Keine Sicherungsdateien für die Migration gefunden.",
         "backups_found": "[Info] Gefundene Sicherungsdateien: {count}",
+        "backup_skipped_version": "[Übersprungen] Inkompatible oder unversionierte DB-Datei (erwartet Major {major}_): {file}",
+        "target_major_invalid": "[Fehler] Ungültige VERSION='{version}' für Kompatibilitätsprüfung.",
         "tables_to_migrate": "[Info] Abhängige Verlaufstabellen für chronologische Migration ({count}): {tables}",
         "ts_map_ready": "[Info] Cache timestamp -> ID erstellt ({count} Einträge).",
         "db_critical_error": "[Kritischer Fehler] Verbindung zur Zieldatenbank fehlgeschlagen: {error}",
@@ -262,13 +273,27 @@ def t(key: str, **params) -> str:
     return template.format(**params)
 
 
-################################## Functions / Функції ##################################
+################################## Functions ##################################
 
 
-def get_db_connection(path_db: str | Path, read_only: bool = False) -> sqlite3.Connection:
+def _has_active_wal(path_db: Path) -> bool:
+    """Return True if a non-empty SQLite -wal sidecar file exists next to path_db."""
+    wal_path = Path(f"{path_db}-wal")
+    try:
+        return wal_path.is_file() and wal_path.stat().st_size > 0
+    except OSError:
+        return False
+
+
+def get_db_connection(
+    path_db: str | Path,
+    read_only: bool = False,
+    immutable: bool = False,
+) -> sqlite3.Connection:
     """Create and return a SQLite connection with foreign keys enabled."""
     if read_only:
-        conn = sqlite3.connect(f"{Path(path_db).resolve().as_uri()}?mode=ro", uri=True)
+        params = "mode=ro&immutable=1" if immutable else "mode=ro"
+        conn = sqlite3.connect(f"{Path(path_db).resolve().as_uri()}?{params}", uri=True)
     else:
         conn = sqlite3.connect(path_db)
     conn.execute("PRAGMA foreign_keys = ON;")
@@ -278,7 +303,33 @@ def get_db_connection(path_db: str | Path, read_only: bool = False) -> sqlite3.C
 
 @contextmanager
 def open_db(path_db: str | Path, read_only: bool = False):
-    conn = get_db_connection(path_db, read_only=read_only)
+    """
+    Open a SQLite connection and close it cleanly on exit.
+
+    For read-only opens (backup files), WAL-mode backups opened with plain mode=ro
+    cause SQLite to create and leave behind -shm/-wal sidecar files. When no active
+    -wal exists, open with immutable=1 so no sidecar files are created. When a
+    non-empty -wal exists, stage a temporary copy so all committed WAL rows are read
+    without polluting or modifying the source folder.
+    """
+    source_path = Path(path_db).resolve()
+    if read_only and _has_active_wal(source_path):
+        with tempfile.TemporaryDirectory(prefix="migrator_wal_") as tmp_dir:
+            staged_db = Path(tmp_dir) / source_path.name
+            shutil.copy2(source_path, staged_db)
+            for suffix in ("-wal", "-shm"):
+                sidecar = Path(f"{source_path}{suffix}")
+                if sidecar.is_file():
+                    shutil.copy2(sidecar, Path(f"{staged_db}{suffix}"))
+            conn = get_db_connection(staged_db, read_only=False)
+            try:
+                with conn:
+                    yield conn
+            finally:
+                conn.close()
+        return
+
+    conn = get_db_connection(source_path, read_only=read_only, immutable=read_only)
     try:
         with conn:
             yield conn
@@ -328,7 +379,21 @@ def backup_sort_key(path: Path):
         return datetime.min, path.name
 
 
-def collect_backup_files(sources: List[Path], target_db: str | Path) -> List[Path]:
+def parse_major_version(version_str: str) -> Optional[int]:
+    match = re.match(r"^(\d+)(?:\.\d+)*$", str(version_str or "").strip())
+    return int(match.group(1)) if match else None
+
+
+def extract_file_major_version(filename: str) -> Optional[int]:
+    match = _DB_VER_PREFIX.match(filename)
+    return int(match.group(1)) if match else None
+
+
+def collect_backup_files(
+    sources: List[Path],
+    target_db: str | Path,
+    target_major: int,
+) -> List[Path]:
     try:
         target = Path(target_db).resolve()
     except OSError:
@@ -350,6 +415,10 @@ def collect_backup_files(sources: List[Path], target_db: str | Path) -> List[Pat
         for file in candidates:
             real = file.resolve()
             if real == target or real in found:
+                continue
+            file_major = extract_file_major_version(file.name)
+            if file_major is None or file_major != target_major:
+                print(t("backup_skipped_version", major=target_major, file=file))
                 continue
             found[real] = file
     return sorted(found.values(), key=backup_sort_key)
@@ -932,15 +1001,20 @@ def main(
     print(f" {t('banner_start')}")
     print("=" * 80)
 
+    target_major = parse_major_version(run_program.APP_VERSION)
+    if target_major is None:
+        print(t("target_major_invalid", version=run_program.APP_VERSION))
+        return
+
     target_db_path = run_program.database_file
 
-    sources = [Path(run_program.backup_dir)]
+    sources = [Path(run_program.DATA_DIR), Path(run_program.backup_dir)]
     extra_sources = parse_backup_list(os.environ.get("BACKUP_LIST"))
     if extra_sources:
         print(t("backup_list_extra", count=len(extra_sources)))
         sources.extend(extra_sources)
 
-    backup_files = collect_backup_files(sources, target_db_path)
+    backup_files = collect_backup_files(sources, target_db_path, target_major)
 
     if not backup_files:
         print(t("no_backup_files"))

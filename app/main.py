@@ -15,6 +15,7 @@ from app.db.connection import get_db_connection
 from app.dependencies import (
     get_heating_controller,
     get_programmer,
+    get_ventilation_controller,
 )
 from app.core.db_start_config import init_db_start_data
 from app.core.db_settings import get_settings_db
@@ -84,6 +85,7 @@ async def lifespan(app: FastAPI):
 
     heating_ctrl = get_heating_controller()
     programmer = get_programmer(heating_controller=heating_ctrl)
+    ventilation_ctrl = get_ventilation_controller()
 
     ensure_street_sensor_sync()
     sensors_ready = await has_configured_sensors()
@@ -121,7 +123,6 @@ async def lifespan(app: FastAPI):
                 now_id = (latest[0]["id"] + 1) if latest else 1
                 logs_service.set_current_cycle_id(now_id)
 
-                # TODO: предупреждение в каждом цикле опроса при работе в демо-режиме — режим демо
                 if settings.app_env == AppEnv.DEMO:
                     work_log.warning(
                         "[Cycle] Программа в демо режиме: датчики не считываются, реле котла не включается.",
@@ -320,6 +321,21 @@ async def lifespan(app: FastAPI):
 
     try:
         work_log.info(
+            "[Lifespan] Stopping ventilation via ventilation_ctrl.stop (reason=shutdown)..."
+        )
+        vent_stop_result = await asyncio.wait_for(
+            ventilation_ctrl.stop(programmer=programmer, reason="shutdown"),
+            timeout=SHUTDOWN_STOP_TIMEOUT,
+        )
+        work_log.info(
+            f"[Lifespan] ventilation_ctrl.stop result: {vent_stop_result} "
+            "(True=stopped, False=skipped, None=busy)"
+        )
+    except Exception as e:
+        work_log.error(f"[Lifespan] Error during graceful ventilation shutdown: {e}")
+
+    try:
+        work_log.info(
             "[Lifespan] Stopping heating via heating_ctrl.stop (stop_forcibly=1)..."
         )
         stop_result = await asyncio.wait_for(
@@ -398,7 +414,6 @@ app.include_router(heating_router.router)
 app.include_router(programmer_router.router)
 app.include_router(weather_router.router)
 
-# TODO: подключение debug_router в режиме демо — режим демо
 if (
     settings.app_env == AppEnv.DEMO
     or settings.app_env == AppEnv.DEVELOPMENT

@@ -13,6 +13,7 @@ from app.core.languages import (
 )
 from app.services.heating_service import HeatingController
 from app.services.programmer_service import Programmer
+from app.services.ventilation_service import VentilationController
 from app.services.logs_service import get_current_cycle_logs
 from app.services.header_service import get_header_info
 
@@ -24,6 +25,7 @@ _templates.env.globals["get_current_language"] = get_current_language
 _templates.env.globals["get_language_label"] = get_language_label
 _templates.env.globals["get_language_options"] = get_language_options
 _heating_controller: Optional[HeatingController] = None
+_ventilation_controller: Optional[VentilationController] = None
 
 
 def get_templates() -> Jinja2Templates:
@@ -60,6 +62,14 @@ def get_heating_controller() -> HeatingController:
     if _heating_controller is None:
         _heating_controller = HeatingController()
     return _heating_controller
+
+
+def get_ventilation_controller() -> VentilationController:
+    """Singleton provider for the ventilation controller."""
+    global _ventilation_controller
+    if _ventilation_controller is None:
+        _ventilation_controller = VentilationController()
+    return _ventilation_controller
 
 
 def get_programmer(

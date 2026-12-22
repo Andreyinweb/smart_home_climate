@@ -37,7 +37,6 @@ class AppEnv(str, Enum):
     STAGING = "STAGING"
     DEVELOPMENT = "DEVELOPMENT"
     PREVIOUS = "PREVIOUS"
-    # TODO: добавлен режим демо — режим демо
     DEMO = "DEMO"
 
 
@@ -101,34 +100,25 @@ class ClimatePhysicsDefaults(BaseModel):
 
 class Settings(BaseSettings, ClimatePhysicsDefaults):
     model_config = SettingsConfigDict(
-        env_file=(
-            "/etc/climat_app/config.env",
-            Path.home() / ".config/climat_app/config.env",
-            ".env",
-        ),
-        env_file_encoding="utf-8",
         extra="ignore",
     )
 
     # --- Application mode and language ---
-    # TODO: значение по умолчанию APP_ENV установлено в DEMO — режим демо
-    app_env: AppEnv = Field(default=AppEnv.DEMO, alias="APP_ENV")
-    app_language: str = Field(default="en", alias="APP_LANGUAGE")
+    app_env: AppEnv = Field(..., alias="APP_ENV")
+    app_language: str = Field(..., alias="APP_LANGUAGE")
 
     # --- Paths (AppConfig & DatabaseConfig) ---
-    project_dir: Path = Field(default_factory=Path.cwd, alias="PROJECT_DIR")
-    log_dir: Path = Field(default=Path("logs"), alias="LOG_DIR")
+    project_dir: Path = Field(..., alias="PROJECT_DIR")
+    log_dir: Path = Field(..., alias="LOG_DIR")
     work_log: Optional[Path] = Field(default=None, alias="WORK_LOG")
     api_log: Optional[Path] = Field(default=None, alias="API_LOG")
-    backup: Path = Field(default=Path("backup"), alias="BACKUP")
+    backup: Path = Field(..., alias="BACKUP")
 
-    db_dir: Path = Field(default=Path("."), alias="DB_DIR")
-    db_name: str = Field(default="climate_data.sqlite3", alias="DB_NAME")
+    db_dir: Path = Field(..., alias="DB_DIR")
+    db_name: str = Field(..., alias="DB_NAME")
 
     # --- Weather provider and API keys ---
-    site_weather: WeatherProvider = Field(
-        default=WeatherProvider.MET_NO, alias="SITE_WEATHER"
-    )
+    site_weather: WeatherProvider = Field(..., alias="SITE_WEATHER")
     openweathermap_api_key: Optional[SecretStr] = Field(
         default=None, alias="OPENWEATHERMAP_API_KEY"
     )
@@ -148,16 +138,16 @@ class Settings(BaseSettings, ClimatePhysicsDefaults):
     website_return_time: int = Field(default=300, alias="WEBSITE_RETURN_TIME", ge=0)
 
     # --- Boiler USB relay settings ---
-    relay_id: str = Field(default="959BI_1", alias="RELAY_ID")
-    relay_inverted: bool = Field(default=False, alias="RELAY_INVERTED")
-    relay_timeout: float = Field(default=2.0, alias="RELAY_TIMEOUT")
-    relay_max_retries: int = Field(default=3, alias="RELAY_MAX_RETRIES")
+    relay_id: str = Field(..., alias="RELAY_ID")
+    relay_inverted: bool = Field(..., alias="RELAY_INVERTED")
+    relay_timeout: float = Field(..., alias="RELAY_TIMEOUT")
+    relay_max_retries: int = Field(..., alias="RELAY_MAX_RETRIES")
 
     # --- Web server and geolocation ---
-    server_host: str = Field(default="0.0.0.0", alias="SERVER_HOST")
-    server_port: int = Field(default=8000, alias="SERVER_PORT", ge=1, le=65535)
-    location_lat: float = Field(default=50.4501, alias="LOCATION_LAT")
-    location_lon: float = Field(default=30.5234, alias="LOCATION_LON")
+    server_host: str = Field(..., alias="SERVER_HOST")
+    server_port: int = Field(..., alias="SERVER_PORT", ge=1, le=65535)
+    location_lat: float = Field(..., alias="LOCATION_LAT")
+    location_lon: float = Field(..., alias="LOCATION_LON")
 
     # --- Computed properties ---
     @computed_field

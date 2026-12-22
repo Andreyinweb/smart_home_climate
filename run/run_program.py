@@ -6,37 +6,40 @@ It creates the SQLite database file and the tables that are missing. Existing da
 are never changed. No rows are inserted: the tables stay empty. Nothing is printed on import.
 
 Messages are printed in the language from the environment variable APP_LANGUAGE (ru, uk, de, en), which run.sh
-sets. Without run.sh the language is taken from APP_LANGUAGE in .env. Any other language means English.
+sets. Any other language means English.
 run.sh redirects the output of this module to the run_log.log journal.
 
-The names database_file and backup_dir are used by run/migrator.py.
+All required variables must be provided via process environment (no .env file reading).
+The names APP_VERSION, DATA_DIR, database_file, and backup_dir are used by run/migrator.py.
 """
 
 import os
 import sqlite3
+import sys
 from contextlib import closing
 from pathlib import Path
 
-try:
-    from dotenv import load_dotenv
-except ImportError:  # pragma: no cover
-    def load_dotenv(*_args, **_kwargs):
-        return False
 
-# Load variables from the .env file (values already set in the environment are kept)
-load_dotenv()
+def _require_env(name: str) -> str:
+    value = os.environ.get(name, "").strip()
+    if not value:
+        print(f"ERROR: Required environment variable '{name}' is not set.", file=sys.stderr)
+        sys.exit(78)
+    return value
+
 
 # Project folder: run.sh is always started from it
 PROJECT_DIR: Path = Path.cwd()
 
-# Folder and name of the database file, folder of the database backups
-DATA_DIR: str = str(os.environ.get("DB_DIR", PROJECT_DIR))
-DATA_FILE: str = str(os.environ.get("DB_NAME", "climate_data.sqlite3"))
-backup_dir: str = str(os.environ.get("BACKUP", f"{PROJECT_DIR}/backup"))
+# Required environment variables (exported by run/run.sh)
+APP_VERSION: str = _require_env("VERSION")
+DATA_DIR: str = _require_env("DB_DIR")
+DATA_FILE: str = _require_env("DB_NAME")
+backup_dir: str = _require_env("BACKUP")
 database_file = DATA_DIR + "/" + DATA_FILE
 
 
-####################################### Language / Мова #######################################
+####################################### Language #######################################
 
 SUPPORTED_LANGUAGES = ("ru", "uk", "de", "en")
 DEFAULT_LANGUAGE = "en"
@@ -111,7 +114,7 @@ def t(key: str, **params) -> str:
     return template.format(**params)
 
 
-################################## Table fields / Поля таблиць ##################################
+################################## Table fields ##################################
 
 SETTINGS_TABLE = [
     "id INTEGER PRIMARY KEY AUTOINCREMENT",
@@ -352,7 +355,7 @@ TABLES = (
 )
 
 
-################################## Functions / Функції ##################################
+################################## Functions ##################################
 
 
 def check_or_create_database(db_file):
