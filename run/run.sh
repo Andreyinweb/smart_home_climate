@@ -72,7 +72,7 @@ set -Eeo pipefail
 # Original streams: 3 = stdout, 4 = stderr (terminal), 5 = stdin
 exec 3>&1 4>&2 5<&0
 
-SCRIPT_VERSION="4.0.0"
+SCRIPT_VERSION="4.1.0"
 
 DIR_PATH="$PWD"
 ENV_FILE="$DIR_PATH/.env"

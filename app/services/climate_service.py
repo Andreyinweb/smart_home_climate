@@ -486,3 +486,53 @@ def get_time_difference_str(start_str: str, now_str: str) -> str:
         )
     except Exception:
         return "—"
+
+
+MIN_POLL_INTERVAL_SECONDS = 60
+POLL_TARGET_SECOND = 3
+
+
+def calculate_poll_interval(
+    interval_seconds: int,
+    cycle_started_at: datetime,
+    now: Optional[datetime] = None,
+    min_interval_seconds: int = MIN_POLL_INTERVAL_SECONDS,
+    target_second: int = POLL_TARGET_SECOND,
+) -> float:
+    """
+    Calculate sleep duration (seconds) until the next BLE polling cycle.
+
+    When interval_seconds aligns cleanly with a 60-minute hour (divides 3600s or
+    is a multiple of 3600s, e.g. 60, 120, 300, 600, 900, 1800, 3600, 7200),
+    aligns wakeup to the exact boundary plus target_second (default :03).
+    Enforces a minimum pause of min_interval_seconds (default 60s) by advancing
+    to the next aligned slot when the nearest one is too close.
+    Otherwise falls back to max(min_interval_seconds, interval_seconds - elapsed).
+    """
+    cur = now if now is not None else datetime.now()
+    min_pause = max(1, int(min_interval_seconds))
+    try:
+        interval = int(interval_seconds)
+    except (TypeError, ValueError):
+        interval = min_pause
+
+    is_hour_aligned = (
+        interval >= 60
+        and interval % 60 == 0
+        and (3600 % interval == 0 or interval % 3600 == 0)
+    )
+    if is_hour_aligned:
+        sec_offset = max(0, min(59, int(target_second)))
+        day_start = cur.replace(hour=0, minute=0, second=0, microsecond=0)
+        sec_since_midnight = (cur - day_start).total_seconds()
+        min_target_sec = sec_since_midnight + min_pause
+        slot_index = math.ceil((min_target_sec - sec_offset) / interval)
+        target_sec = slot_index * interval + sec_offset
+        wait_seconds = target_sec - sec_since_midnight
+        if wait_seconds < min_pause - 1e-6:
+            wait_seconds += interval
+        return round(max(float(min_pause), wait_seconds), 3)
+
+    elapsed = max(0.0, (cur - cycle_started_at).total_seconds())
+    return round(max(float(min_pause), interval - elapsed), 3)
+

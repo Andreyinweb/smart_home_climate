@@ -38,6 +38,7 @@ from app.routers.sensors_router import ensure_street_sensor_sync, has_configured
 from app.services.ble_service import fetch_all_ble_sensors
 from app.services.climate_service import (
     calculate_climate_metrics,
+    calculate_poll_interval,
     invalidate_climate_cache,
 )
 from app.services.sensor_restore_service import (
@@ -293,19 +294,15 @@ async def lifespan(app: FastAPI):
             interval_settings = getattr(
                 sys_settings, "interval_seconds", settings.interval_seconds
             )
-            delta_time = round(
-                (
-                    datetime.now()
-                    - datetime.strptime(timestamp_str, "%Y-%m-%d %H:%M:%S")
-                ).total_seconds()
-            )
-            interval = (
-                60
-                if (interval_settings - delta_time) < 60
-                else interval_settings - delta_time
+            cycle_started_at = datetime.strptime(timestamp_str, "%Y-%m-%d %H:%M:%S")
+            now_dt = datetime.now()
+            interval = calculate_poll_interval(
+                interval_settings,
+                cycle_started_at=cycle_started_at,
+                now=now_dt,
             )
             work_log.info(
-                f"[Cycle] Waiting until {datetime.now() + timedelta(seconds=interval):%H:%M:%S} (next BLE poll). DB interval {interval_settings}"
+                f"[Cycle] Waiting until {now_dt + timedelta(seconds=interval):%H:%M:%S} (next BLE poll). DB interval {interval_settings}"
             )
             await asyncio.sleep(interval)
 
