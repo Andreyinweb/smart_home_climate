@@ -125,6 +125,26 @@
         </div>
     </section>
 
+    <!-- BACKUP -->
+    <section class="card stack">
+        <div class="card-title">{{ t('settings.sec_backup') }}</div>
+
+        <div class="fields">
+            <div class="field">
+                <label class="label" for="backup_interval">{{ t('settings.backup_interval') }}</label>
+                <select id="backup_interval" name="backup_interval" class="inp">
+                    {% for interval_opt in backup_intervals | default(['cycle', 'hour', 'day']) %}
+                    <option value="{{ interval_opt }}" {% if backup_interval == interval_opt %}selected{% endif %}>{{ t('settings.backup_interval_' ~ interval_opt) }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="field">
+                <label class="label" for="backup_max_count">{{ t('settings.backup_max_count') }}</label>
+                <input type="number" id="backup_max_count" name="backup_max_count" class="inp" value="{{ backup_max_count | default(5) }}" min="5" required>
+            </div>
+        </div>
+    </section>
+
     <button type="submit" class="btn btn-start">{{ t('settings.save') }}</button>
 </form>
 

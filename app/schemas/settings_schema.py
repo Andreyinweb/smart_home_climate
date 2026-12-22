@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 SupportedLanguage = Literal["ru", "uk", "de", "en"]
 SupportedWeatherProvider = Literal["OPEN_METEO", "MET_NO", "OPENWEATHERMAP", "TOMORROW"]
+SupportedBackupInterval = Literal["cycle", "hour", "day"]
 
 
 class SystemSettings(BaseModel):
@@ -77,6 +78,20 @@ class SystemSettings(BaseModel):
         default="MET_NO",
         description="Permanent weather provider used in the polling cycle",
     )
+    gas_sensor_id: Optional[int] = Field(
+        default=None,
+        ge=2,
+        description="Indoor sensor ID used for new gas_table calculations",
+    )
+    backup_interval: SupportedBackupInterval = Field(
+        default="day",
+        description="Automatic database backup interval (cycle, hour, day)",
+    )
+    backup_max_count: int = Field(
+        default=5,
+        ge=5,
+        description="Maximum number of backup files to retain (minimum 5)",
+    )
 
 
 class SystemSettingsUpdate(BaseModel):
@@ -105,3 +120,6 @@ class SystemSettingsUpdate(BaseModel):
     humidity_programmer: Optional[bool] = None
     language: Optional[SupportedLanguage] = None
     site_weather: Optional[SupportedWeatherProvider] = None
+    gas_sensor_id: Optional[int] = Field(default=None, ge=2)
+    backup_interval: Optional[SupportedBackupInterval] = None
+    backup_max_count: Optional[int] = Field(default=None, ge=5)

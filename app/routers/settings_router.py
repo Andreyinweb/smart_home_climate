@@ -59,6 +59,9 @@ def _fallback_settings_dict() -> Dict[str, Any]:
             if hasattr(config_settings.site_weather, "value")
             else str(config_settings.site_weather)
         ),
+        "gas_sensor_id": None,
+        "backup_interval": "day",
+        "backup_max_count": 5,
     }
 
 
@@ -81,6 +84,7 @@ async def get_settings_page(
         "programmer_modes": [mode.value for mode in ProgrammerMode],
         "supported_languages": list(SUPPORTED_LANGUAGES),
         "language_options": get_language_options(),
+        "backup_intervals": ["cycle", "hour", "day"],
         **settings_dict,
     }
 
@@ -109,7 +113,12 @@ async def update_settings(
 
     payload: Dict[str, Any] = {}
 
-    int_fields = ("interval_seconds", "max_retries", "website_return_time")
+    int_fields = (
+        "interval_seconds",
+        "max_retries",
+        "website_return_time",
+        "backup_max_count",
+    )
     for field in int_fields:
         parsed = parse_optional(field, int)
         if parsed is not None:
@@ -148,6 +157,10 @@ async def update_settings(
     raw_language = form_data.get("language")
     if raw_language is not None and str(raw_language).strip():
         payload["language"] = normalize_language(str(raw_language))
+
+    raw_backup_interval = form_data.get("backup_interval")
+    if raw_backup_interval is not None and str(raw_backup_interval).strip():
+        payload["backup_interval"] = str(raw_backup_interval).strip().lower()
 
     try:
         dto = SystemSettingsUpdate(**payload)

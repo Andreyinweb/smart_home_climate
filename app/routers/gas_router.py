@@ -129,3 +129,26 @@ async def get_gas_table_page(
         name=get_template_path("gas_table.html", request),
         context=context,
     )
+
+
+@router.post("/api/gas/sensor", summary="Select indoor sensor for gas calculations")
+async def update_gas_sensor(
+    gas_sensor_id: Optional[int] = Form(None),
+    service: GasEngineService = Depends(),
+) -> RedirectResponse:
+    """Save settings_table.gas_sensor_id for future gas calculations and redirect to /gas/table."""
+    if gas_sensor_id is not None and gas_sensor_id >= 2:
+        try:
+            updated = await service.set_gas_sensor(gas_sensor_id)
+            if not updated:
+                api_log.warning(
+                    "Rejected gas_sensor_id=%s: sensor is missing or disabled.",
+                    gas_sensor_id,
+                )
+        except ValidationError as exc:
+            api_log.warning("POST /api/gas/sensor validation failed: %s", exc)
+        except Exception as exc:
+            api_log.error("Unexpected error saving gas_sensor_id: %s", exc)
+
+    return RedirectResponse(url="/gas/table", status_code=status.HTTP_303_SEE_OTHER)
+

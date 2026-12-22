@@ -112,7 +112,6 @@ async def lifespan(app: FastAPI):
 
     async def ble_polling_loop():
         await app.state.sensors_ready_event.wait()
-        last_backup_date: str | None = None
         last_daily_calc_date: str | None = None
 
         while True:
@@ -251,14 +250,16 @@ async def lifespan(app: FastAPI):
                 await heating_ctrl.verification_relay()
 
                 today_str = timestamp_str[:10]
-                if last_backup_date != today_str:
-                    await backup_service.create_backup_async(
-                        settings.db_path,
-                        settings.backup,
-                        max_backups=100,
-                        max_daily_backups=1,
-                    )
-                    last_backup_date = today_str
+                backup_interval = getattr(sys_settings, "backup_interval", "day")
+                backup_max_count = getattr(
+                    sys_settings, "backup_max_count", backup_service.MIN_BACKUPS
+                )
+                await backup_service.create_scheduled_backup_async(
+                    settings.db_path,
+                    settings.backup,
+                    interval=backup_interval,
+                    max_backups=backup_max_count,
+                )
 
                 if last_daily_calc_date != today_str:
                     await run_daily_climate_maintenance()
@@ -354,8 +355,16 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         work_log.error(f"[Lifespan] Error during failsafe relay turn off: {e}")
 
+    shutdown_max_backups = backup_service.MIN_BACKUPS
+    try:
+        shutdown_settings = await get_settings_db()
+        if shutdown_settings is not None:
+            shutdown_max_backups = shutdown_settings.backup_max_count
+    except Exception as e:
+        work_log.error(f"[Lifespan] Failed to read backup settings on shutdown: {e}")
+
     await backup_service.create_backup_async(
-        settings.db_path, settings.backup, max_backups=100
+        settings.db_path, settings.backup, max_backups=shutdown_max_backups
     )
 
     def _truncate_wal():

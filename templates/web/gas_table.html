@@ -91,4 +91,21 @@
 </section>
 {% endif %}
 
+<section class="card stack">
+    <div class="card-title">{{ t('gas_table.sensor_title') }}</div>
+    {% if gas_sensor_options %}
+    <form action="/api/gas/sensor" method="post" class="field">
+        <label class="label" for="gas_sensor_id">{{ t('gas_table.sensor_label') }}</label>
+        <select id="gas_sensor_id" name="gas_sensor_id" class="inp" onchange="this.form.submit()">
+            {% for opt in gas_sensor_options %}
+            <option value="{{ opt.id }}" {% if selected_gas_sensor_id == opt.id %}selected{% endif %}>#{{ opt.id }} · {{ opt.name }}</option>
+            {% endfor %}
+        </select>
+        <span class="label">{{ t('gas_table.sensor_hint') }}</span>
+    </form>
+    {% else %}
+    <div class="empty label">{{ t('gas_table.sensor_empty') }}</div>
+    {% endif %}
+</section>
+
 {% endblock %}

@@ -11,12 +11,13 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 import numpy as np
 
 from app.core.config import settings
-from app.core.db_settings import get_settings_db
+from app.core.db_settings import get_settings_db, update_settings
 from app.core.languages import t
 from app.db.connection import get_db_connection
 import app.db.crud as db
 from app.db import queries
 from app.schemas.gas_schema import GasUpdateInputSchema
+from app.schemas.settings_schema import SystemSettingsUpdate
 from app.services.branch_service import (
     list_branches_sync,
     parse_active_branches_json,
@@ -188,10 +189,11 @@ class GasEngineService:
         conn: sqlite3.Connection,
     ) -> Tuple[Optional[int], Optional[int]]:
         """
-        Resolve street and primary living-zone indoor temperature sensor IDs.
+        Resolve street and indoor temperature sensor IDs for new gas calculations.
 
-        Indoor sensor stays strictly anchored to heating_table.name_id_temp when configured
-        and enabled, with role-based fallback ('temperature' -> 'temperature_humidity' -> id=2 -> first indoor).
+        Uses settings_table.gas_sensor_id when configured and enabled, otherwise falls
+        back to the first active indoor sensor (id >= 2, excluding street) ordered by
+        (sort_order, id).
         """
         sensors = db.get_sync(
             "name_sensor",
@@ -208,34 +210,27 @@ class GasEngineService:
         ) or next((s for s in sensors if int(s["id"]) == 1), None)
         street_id = int(street_sensor["id"]) if street_sensor else 1
 
-        indoor = [s for s in sensors if int(s["id"]) >= 2]
+        indoor = [
+            s for s in sensors if int(s["id"]) >= 2 and s.get("role") != "street"
+        ]
         indoor_ids = {int(s["id"]) for s in indoor}
 
         indoor_id: Optional[int] = None
-        heating_rows = db.get_sync(
-            "heating_table", pk=1, pk_col="id", conn=conn, log_to_api=True
+        settings_rows = db.get_sync(
+            "settings_table", pk=1, pk_col="id", conn=conn, log_to_api=True
         )
-        heat_row = heating_rows[0] if heating_rows else None
-        raw_temp_id = heat_row.get("name_id_temp") if heat_row else None
-        if raw_temp_id is not None:
+        settings_row = settings_rows[0] if settings_rows else None
+        raw_gas_sensor_id = settings_row.get("gas_sensor_id") if settings_row else None
+        if raw_gas_sensor_id is not None and not isinstance(raw_gas_sensor_id, bool):
             try:
-                candidate = int(raw_temp_id)
+                candidate = int(raw_gas_sensor_id)
                 if candidate in indoor_ids:
                     indoor_id = candidate
             except (TypeError, ValueError):
                 indoor_id = None
 
-        if indoor_id is None:
-            chosen = (
-                next((s for s in indoor if s.get("role") == "temperature"), None)
-                or next(
-                    (s for s in indoor if s.get("role") == "temperature_humidity"),
-                    None,
-                )
-                or next((s for s in indoor if int(s["id"]) == 2), None)
-                or (indoor[0] if indoor else None)
-            )
-            indoor_id = int(chosen["id"]) if chosen else None
+        if indoor_id is None and indoor:
+            indoor_id = int(indoor[0]["id"])
 
         return street_id, indoor_id
 
@@ -1265,8 +1260,35 @@ class GasEngineService:
             hot_water_per_hour,
         )
 
+    async def _load_enabled_indoor_sensors(self) -> List[Dict[str, Any]]:
+        """Load enabled indoor sensors (id >= 2, excluding street) ordered by (sort_order, id)."""
+        sensors = await db.get(
+            "name_sensor",
+            where={"enabled": 1},
+            order_col="sort_order",
+            order_asc=True,
+            log_to_api=True,
+        )
+        sensors.sort(key=lambda r: (int(r.get("sort_order", 0) or 0), int(r["id"])))
+        return [
+            s for s in sensors if int(s["id"]) >= 2 and s.get("role") != "street"
+        ]
+
+    async def set_gas_sensor(self, sensor_id: int) -> bool:
+        """Validate sensor_id as an enabled indoor sensor and save it to settings_table."""
+        indoor = await self._load_enabled_indoor_sensors()
+        valid_ids = {int(s["id"]) for s in indoor}
+        if int(sensor_id) not in valid_ids:
+            return False
+
+        updated = await update_settings(
+            SystemSettingsUpdate(gas_sensor_id=int(sensor_id)),
+            log_to_api=True,
+        )
+        return updated is not None
+
     async def get_gas_table_context(self) -> Dict[str, Any]:
-        """Prepare context for the /gas/table page (latest full record + sensor name + branch K_i)."""
+        """Prepare context for the /gas/table page (latest record, sensor selector, branch K_i)."""
         sys_settings = await get_settings_db(log_to_api=True)
         website_return_time = getattr(
             sys_settings, "website_return_time", settings.website_return_time
@@ -1293,11 +1315,29 @@ class GasEngineService:
             except (TypeError, ValueError):
                 name_id_display = str(raw_name_id)
 
+        indoor_sensors = await self._load_enabled_indoor_sensors()
+        gas_sensor_options = [
+            {
+                "id": int(s["id"]),
+                "name": str(s.get("name") or "").strip() or f"Sensor {s['id']}",
+            }
+            for s in indoor_sensors
+        ]
+        valid_ids = {opt["id"] for opt in gas_sensor_options}
+        saved_gas_sensor_id = getattr(sys_settings, "gas_sensor_id", None)
+        selected_gas_sensor_id: Optional[int] = None
+        if saved_gas_sensor_id in valid_ids:
+            selected_gas_sensor_id = int(saved_gas_sensor_id)
+        elif gas_sensor_options:
+            selected_gas_sensor_id = gas_sensor_options[0]["id"]
+
         branch_info = await asyncio.to_thread(self._load_branch_analytics_sync)
 
         return {
             "website_return_time": website_return_time,
             "gas_data": gas_data,
             "name_id_display": name_id_display,
+            "gas_sensor_options": gas_sensor_options,
+            "selected_gas_sensor_id": selected_gas_sensor_id,
             **branch_info,
         }

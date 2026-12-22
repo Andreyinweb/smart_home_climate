@@ -126,10 +126,19 @@ async def init_settings_table(log_to_api: bool = False) -> None:
         {
             "site_weather": "TEXT DEFAULT 'MET_NO'",
             "connection_timeout": "REAL DEFAULT 15.0",
+            "gas_sensor_id": "INTEGER",
+            "backup_interval": "TEXT DEFAULT 'day'",
+            "backup_max_count": "INTEGER DEFAULT 5",
         },
         log_to_api=log_to_api,
     )
     rows = await crud.get("settings_table", pk=1, log_to_api=log_to_api)
+
+    indoor_sensors = await _load_enabled_indoor_sensors(log_to_api=log_to_api)
+    valid_indoor_ids = {int(s["id"]) for s in indoor_sensors}
+    default_gas_sensor_id = (
+        int(indoor_sensors[0]["id"]) if indoor_sensors else None
+    )
 
     programmer_mode_val = (
         settings.programmer_mode.value
@@ -164,6 +173,9 @@ async def init_settings_table(log_to_api: bool = False) -> None:
         "humidity_programmer": bool(settings.humidity_programmer),
         "language": settings.app_language,
         "site_weather": site_weather_val,
+        "gas_sensor_id": default_gas_sensor_id,
+        "backup_interval": "day",
+        "backup_max_count": 5,
     }
 
     if not rows:
@@ -173,7 +185,33 @@ async def init_settings_table(log_to_api: bool = False) -> None:
         data, action_ok, action_err = default_data, "Initial seeding", "seeding"
     else:
         data = dict(rows[0])
-        missing = [k for k in default_data if data.get(k) is None]
+        missing = [
+            k
+            for k in default_data
+            if data.get(k) is None and default_data[k] is not None
+        ]
+
+        raw_gas_id = data.get("gas_sensor_id")
+        if default_gas_sensor_id is not None and raw_gas_id is not None:
+            try:
+                cur_gas_id = int(raw_gas_id)
+            except (TypeError, ValueError):
+                cur_gas_id = None
+            if cur_gas_id not in valid_indoor_ids and "gas_sensor_id" not in missing:
+                missing.append("gas_sensor_id")
+
+        raw_interval = str(data.get("backup_interval") or "").strip().lower()
+        if raw_interval not in ("cycle", "hour", "day") and "backup_interval" not in missing:
+            missing.append("backup_interval")
+
+        raw_max_count = data.get("backup_max_count")
+        try:
+            cur_max_count = int(raw_max_count) if raw_max_count is not None else 0
+        except (TypeError, ValueError):
+            cur_max_count = 0
+        if cur_max_count < 5 and "backup_max_count" not in missing:
+            missing.append("backup_max_count")
+
         if not missing:
             set_current_language(data.get("language"))
             _sync_runtime_weather_provider(data.get("site_weather"))
@@ -183,7 +221,7 @@ async def init_settings_table(log_to_api: bool = False) -> None:
             )
             return
         work_log.info(
-            "[DB Init] Found NULL fields in 'settings_table'. Backfilling from config.settings..."
+            "[DB Init] Found missing or invalid fields in 'settings_table'. Backfilling defaults..."
         )
         data.update({k: default_data[k] for k in missing})
         data["timestamp"] = default_data["timestamp"]

@@ -70,6 +70,29 @@ async def _read_settings(
             )
         if row.get("connection_timeout") is None:
             row["connection_timeout"] = cfg_settings.connection_timeout
+
+    raw_interval = str(row.get("backup_interval") or "").strip().lower()
+    row["backup_interval"] = (
+        raw_interval if raw_interval in ("cycle", "hour", "day") else "day"
+    )
+
+    raw_max_count = row.get("backup_max_count")
+    try:
+        parsed_max_count = int(raw_max_count) if raw_max_count is not None else 5
+    except (TypeError, ValueError):
+        parsed_max_count = 5
+    row["backup_max_count"] = max(5, parsed_max_count)
+
+    raw_gas_sensor = row.get("gas_sensor_id")
+    if raw_gas_sensor is None or isinstance(raw_gas_sensor, bool):
+        row["gas_sensor_id"] = None
+    else:
+        try:
+            parsed_gas_sensor = int(raw_gas_sensor)
+            row["gas_sensor_id"] = parsed_gas_sensor if parsed_gas_sensor >= 2 else None
+        except (TypeError, ValueError):
+            row["gas_sensor_id"] = None
+
     validated = SystemSettings.model_validate(row)
     set_current_language(validated.language)
     _sync_runtime_weather_provider(validated.site_weather)
@@ -112,6 +135,9 @@ async def update_settings(
         {
             "site_weather": "TEXT DEFAULT 'MET_NO'",
             "connection_timeout": "REAL DEFAULT 15.0",
+            "gas_sensor_id": "INTEGER",
+            "backup_interval": "TEXT DEFAULT 'day'",
+            "backup_max_count": "INTEGER DEFAULT 5",
         },
         log_to_api=log_to_api,
     )

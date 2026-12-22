@@ -138,6 +138,9 @@ SETTINGS_TABLE = [
     "humidity_programmer BOOLEAN",
     "language TEXT DEFAULT 'en'",
     "site_weather TEXT DEFAULT 'MET_NO'",
+    "gas_sensor_id INTEGER",
+    "backup_interval TEXT DEFAULT 'day'",
+    "backup_max_count INTEGER DEFAULT 5",
 ]
 
 NAME_SENSOR_TABLE = [
