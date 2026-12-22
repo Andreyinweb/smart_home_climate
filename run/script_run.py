@@ -6,11 +6,14 @@ after database creation/migration and before run/initial_calculations.py.
 By default SCRIPT_ENABLED is False, so direct execution exits immediately
 before any project/database imports. Importing this module remains safe.
 
-Current task:
-  Populate gas_table.name_id (full overwrite) by checking temperature readings
-  in table_sensor_data (matching by row id) according to INDOOR_SENSOR_PRIORITY.
-  Rows in gas_table that have no temperature reading in any priority sensor
-  are deleted as non-informative.
+Current tasks:
+  1. Populate gas_table.name_id (full overwrite) by checking temperature readings
+     in table_sensor_data (matching by row id) according to INDOOR_SENSOR_PRIORITY.
+     Rows in gas_table that have no temperature reading in any priority sensor
+     are deleted as non-informative.
+  2. Deduplicate heating_branch_history ordered by id ASC: keep the first row and
+     only rows where normalized active_branches changes compared to the previous
+     kept row (ignoring heating_on and updated_at).
 """
 
 # ==============================================================================
@@ -34,11 +37,12 @@ if __name__ == "__main__" and not SCRIPT_ENABLED:
 # 2. IMPORTS (LOADED ONLY WHEN ENABLED OR IMPORTED AS A MODULE)
 # ==============================================================================
 
+import json
 import logging
 from pathlib import Path
 import sqlite3
 import sys
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Sequence, Tuple
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(_PROJECT_ROOT) not in sys.path:
@@ -61,6 +65,8 @@ MESSAGES: Dict[str, Dict[str, str]] = {
         "gas_empty": "[Info] gas_table is empty; nothing to update.",
         "priority_info": "[Info] Priority indoor sensor IDs: {priority} (available temp columns: {available}).",
         "done": "[Done] gas_table: scanned {scanned} row(s), updated name_id in {updated}, deleted {deleted} without priority temperature.",
+        "branch_history_empty": "[Info] heating_branch_history is empty; nothing to deduplicate.",
+        "branch_history_done": "[Done] heating_branch_history: scanned {scanned} row(s), kept {kept}, deleted {deleted} unchanged row(s).",
         "fatal_error": "[Critical error] script_run.py failed and rolled back: {error}",
     },
     "ru": {
@@ -73,6 +79,8 @@ MESSAGES: Dict[str, Dict[str, str]] = {
         "gas_empty": "[Инфо] Таблица gas_table пуста; обновлять нечего.",
         "priority_info": "[Инфо] Приоритет датчиков: {priority} (доступны колонки температур: {available}).",
         "done": "[Готово] gas_table: проверено {scanned} строк, обновлён name_id в {updated}, удалено {deleted} без температуры приоритетных датчиков.",
+        "branch_history_empty": "[Инфо] Таблица heating_branch_history пуста; удалять нечего.",
+        "branch_history_done": "[Готово] heating_branch_history: проверено {scanned} строк, оставлено {kept}, удалено {deleted} без изменения active_branches.",
         "fatal_error": "[Критическая ошибка] Выполнение script_run.py прервано и откачено: {error}",
     },
     "uk": {
@@ -85,6 +93,8 @@ MESSAGES: Dict[str, Dict[str, str]] = {
         "gas_empty": "[Інфо] Таблиця gas_table порожня; оновлювати нічого.",
         "priority_info": "[Інфо] Пріоритет датчиків: {priority} (наявні стовпці температур: {available}).",
         "done": "[Готово] gas_table: перевірено {scanned} рядків, оновлено name_id у {updated}, видалено {deleted} без температури пріоритетних датчиків.",
+        "branch_history_empty": "[Інфо] Таблиця heating_branch_history порожня; видаляти нічого.",
+        "branch_history_done": "[Готово] heating_branch_history: перевірено {scanned} рядків, залишено {kept}, видалено {deleted} без зміни active_branches.",
         "fatal_error": "[Критична помилка] Виконання script_run.py перервано та відкочено: {error}",
     },
     "de": {
@@ -97,6 +107,8 @@ MESSAGES: Dict[str, Dict[str, str]] = {
         "gas_empty": "[Info] Tabelle gas_table ist leer; nichts zu aktualisieren.",
         "priority_info": "[Info] Sensorpriorität: {priority} (verfügbare Temperaturspalten: {available}).",
         "done": "[Fertig] gas_table: {scanned} Zeilen geprüft, name_id in {updated} aktualisiert, {deleted} ohne Prioritätstemperatur gelöscht.",
+        "branch_history_empty": "[Info] Tabelle heating_branch_history ist leer; nichts zu bereinigen.",
+        "branch_history_done": "[Fertig] heating_branch_history: {scanned} Zeilen geprüft, {kept} behalten, {deleted} unveränderte Zeilen gelöscht.",
         "fatal_error": "[Kritischer Fehler] script_run.py fehlgeschlagen und zurückgesetzt: {error}",
     },
 }
@@ -213,6 +225,91 @@ def populate_gas_sensor_ids(
     return total_scanned, len(updates), len(deletes)
 
 
+def _parse_active_branches(raw: Any) -> FrozenSet[int]:
+    """Parse stored active_branches JSON array into a normalized frozenset of positive branch IDs."""
+    if raw is None:
+        return frozenset()
+    if isinstance(raw, (list, tuple, set, frozenset)):
+        items: Any = raw
+    else:
+        text = str(raw).strip()
+        if not text:
+            return frozenset()
+        try:
+            items = json.loads(text)
+        except (ValueError, TypeError):
+            return frozenset()
+        if not isinstance(items, list):
+            return frozenset()
+
+    out = set()
+    for item in items:
+        if isinstance(item, bool):
+            continue
+        try:
+            val = int(item)
+            if val > 0:
+                out.add(val)
+        except (TypeError, ValueError):
+            continue
+    return frozenset(out)
+
+
+def deduplicate_heating_branch_history(
+    conn: sqlite3.Connection,
+) -> Tuple[int, int, int]:
+    """
+    Delete consecutive rows in heating_branch_history where normalized active_branches
+    did not change compared to the previous kept row (ordered by id ASC).
+    Always keeps the first row as the baseline state. Ignores heating_on and updated_at.
+    Returns (scanned_count, kept_count, deleted_count).
+    """
+    cols = set(_table_columns(conn, "heating_branch_history"))
+    if not cols:
+        print(msg("table_missing", table="heating_branch_history"))
+        return 0, 0, 0
+    if "active_branches" not in cols:
+        raise RuntimeError(
+            msg("col_missing", table="heating_branch_history", col="active_branches")
+        )
+
+    rows = conn.execute(
+        "SELECT id, active_branches FROM heating_branch_history ORDER BY id ASC;"
+    ).fetchall()
+    total_scanned = len(rows)
+    if total_scanned == 0:
+        print(msg("branch_history_empty"))
+        return 0, 0, 0
+
+    prev_state: Optional[FrozenSet[int]] = None
+    deletes: List[Tuple[int]] = []
+    kept = 0
+
+    for row in rows:
+        row_id = int(row[0])
+        state = _parse_active_branches(row[1])
+        if prev_state is None or state != prev_state:
+            prev_state = state
+            kept += 1
+        else:
+            deletes.append((row_id,))
+
+    for chunk in _chunks(deletes):
+        conn.executemany(
+            "DELETE FROM heating_branch_history WHERE id = ?;", chunk
+        )
+
+    print(
+        msg(
+            "branch_history_done",
+            scanned=total_scanned,
+            kept=kept,
+            deleted=len(deletes),
+        )
+    )
+    return total_scanned, kept, len(deletes)
+
+
 def main(force: bool = False) -> int:
     if not force and not SCRIPT_ENABLED:
         print(msg("disabled"))
@@ -229,6 +326,7 @@ def main(force: bool = False) -> int:
     try:
         with get_db_connection() as conn:
             populate_gas_sensor_ids(conn)
+            deduplicate_heating_branch_history(conn)
     except Exception as exc:
         log.error("script_run.py failed: %s", exc, exc_info=True)
         print(msg("fatal_error", error=exc))
