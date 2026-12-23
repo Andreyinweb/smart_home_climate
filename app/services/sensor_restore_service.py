@@ -72,6 +72,15 @@ DEFAULT_STEP_LIMITS = {
     STATE_BOTH: 2.0,
     STATE_TAIL: 1.0,
 }
+DEFAULT_HUMI_STEP_LIMITS = {
+    STATE_REST: 2.0,
+    STATE_VENT: 6.0,
+    STATE_HEAT: 4.0,
+    STATE_BOTH: 8.0,
+    STATE_TAIL: 4.0,
+}
+MAX_GAP_NORMALIZE_MINUTES = 120.0  # max closed dropout gap duration (2 hours)
+MAX_GAP_NORMALIZE_ROWS = 240  # safety cap on backward scan rows (~2h at 30s intervals)
 
 # Period tables: kind -> (table_name, status_col, stop_cycles_col).
 _PERIOD_TABLES = {
@@ -2123,12 +2132,17 @@ def _restore_sensor_from_link(
 
     prev_target_raw = prev.get(f"temp_{target_id}") if prev is not None else None
     prev_target_temp = float(prev_target_raw) if prev_target_raw is not None else None
+    prev_target_humi_raw = prev.get(f"humi_{target_id}") if prev is not None else None
+    prev_target_humi = (
+        float(prev_target_humi_raw) if prev_target_humi_raw is not None else None
+    )
 
     if prev is None:
         choice = _Choice(fallback_diff, fallback_ratio, "link_defaults_no_history")
         state = STATE_REST
         current_branch_state = BRANCH_BOTH_OFF
         limit: Optional[float] = None
+        humi_limit: Optional[float] = None
         effective_t_source = t_source
     else:
         next_id = int(prev["id"]) + 1
@@ -2180,6 +2194,9 @@ def _restore_sensor_from_link(
             prev_diff=prev_diff,
         )
         limit = _step_limits(pairs)[limit_state]
+        humi_limit = DEFAULT_HUMI_STEP_LIMITS.get(
+            limit_state, DEFAULT_HUMI_STEP_LIMITS[STATE_REST]
+        )
 
         effective_t_source = t_source
         if choice.unheated_guard:
@@ -2195,14 +2212,16 @@ def _restore_sensor_from_link(
         # Target branch is OFF while source heats up: never heat target above its pre-heat level.
         temp = prev_target_temp
 
-    if prev is not None and limit is not None:
+    steps = 1
+    if prev is not None:
         minutes = _minutes_between(now_ts, prev.get("timestamp"))
         steps = (
             round(minutes / NOMINAL_STEP_MINUTES)
             if minutes is not None and minutes > 0
             else 1
         )
-        temp = _limit_step(temp, prev_target_temp, limit, steps)
+        if limit is not None:
+            temp = _limit_step(temp, prev_target_temp, limit, steps)
     temp = round(temp, 2)
 
     humi: Optional[float] = None
@@ -2210,6 +2229,9 @@ def _restore_sensor_from_link(
     if ah_source is not None:
         ah_target = ah_source * choice.ratio
         humi = _rel_humi(temp, ah_target)
+    if humi is not None and prev is not None and humi_limit is not None:
+        humi = _limit_step(float(humi), prev_target_humi, humi_limit, steps)
+        humi = round(min(100.0, max(0.0, humi)), 2)
     if humi is None and prev is not None:
         humi = prev.get(f"humi_{target_id}")
 
@@ -2360,3 +2382,278 @@ def build_sensor_record(
                 _fill_sensor_from_previous(data, sensor, prev)
 
     return data
+
+
+def _has_gap_mode_or_branch_transition(
+    c: sqlite3.Connection,
+    start_id: int,
+    gap_rows: List[Dict[str, Any]],
+    end_id: int,
+    periods: List[_Period],
+) -> bool:
+    """Return True if heating/ventilation state or active branches changed inside the gap."""
+    check_ids = [start_id] + [int(r["id"]) for r in gap_rows] + [end_id]
+    states = [_state_at(rid, periods)[0] for rid in check_ids]
+    if len(set(states)) > 1:
+        return True
+    if any(st in (STATE_HEAT, STATE_BOTH) for st in states):
+        try:
+            branch_ev = crud.query_sync(
+                "SELECT id FROM heating_branch_history "
+                "WHERE id > ? AND id <= ? LIMIT 1;",
+                (start_id, end_id),
+                conn=c,
+            )
+            if branch_ev:
+                return True
+        except sqlite3.OperationalError:
+            pass
+    return False
+
+
+def _compute_normalized_gap_values(
+    start_dt: datetime,
+    end_dt: datetime,
+    t0: float,
+    h0: float,
+    t1: float,
+    h1: float,
+    gap_rows: List[Dict[str, Any]],
+    sid: int,
+    use_bridge: bool,
+) -> List[Tuple[int, float, float, Optional[float], Optional[float]]]:
+    """
+    Compute corrected (row_id, temp, humi, a_humi, dp) tuples for calculated gap rows.
+
+    Without mode transitions, interpolates temp and absolute humidity (AH) linearly by
+    time and derives relative humidity (RH) and dew point. With a transition inside the
+    gap, preserves the calculated curve shape while linearly anchoring its endpoints to
+    the real readings before and after the gap (bridge correction).
+    """
+    total_seconds = (end_dt - start_dt).total_seconds()
+    n = len(gap_rows)
+    ah0 = _abs_humi(t0, h0)
+    ah1 = _abs_humi(t1, h1)
+    if total_seconds <= 0 or n == 0 or ah0 is None or ah1 is None:
+        return []
+
+    alphas: List[float] = []
+    for idx, row in enumerate(gap_rows):
+        g_dt = _to_dt(row.get("timestamp"))
+        if g_dt is not None:
+            a = (g_dt - start_dt).total_seconds() / total_seconds
+        else:
+            a = (idx + 1) / (n + 1)
+        alphas.append(min(1.0, max(0.0, a)))
+
+    raw_t: List[Optional[float]] = []
+    raw_ah: List[Optional[float]] = []
+    can_bridge = use_bridge
+    for row in gap_rows:
+        rt = row.get(f"temp_{sid}")
+        rh = row.get(f"humi_{sid}")
+        if rt is None or rh is None:
+            raw_t.append(None)
+            raw_ah.append(None)
+            can_bridge = False
+        else:
+            tf = float(rt)
+            rah = _abs_humi(tf, float(rh))
+            raw_t.append(tf)
+            raw_ah.append(rah)
+            if rah is None:
+                can_bridge = False
+
+    results: List[Tuple[int, float, float, Optional[float], Optional[float]]] = []
+    if can_bridge:
+        a_left = alphas[0]
+        a_right = alphas[-1]
+        a_span = a_right - a_left
+        err_t_left = float(raw_t[0]) - (t0 + a_left * (t1 - t0))
+        err_t_right = float(raw_t[-1]) - (t0 + a_right * (t1 - t0))
+        err_ah_left = float(raw_ah[0]) - (ah0 + a_left * (ah1 - ah0))
+        err_ah_right = float(raw_ah[-1]) - (ah0 + a_right * (ah1 - ah0))
+
+        for row, a, rt, rah in zip(gap_rows, alphas, raw_t, raw_ah):
+            frac = (a - a_left) / a_span if a_span > 1e-9 else 0.0
+            err_t = err_t_left + frac * (err_t_right - err_t_left)
+            err_ah = err_ah_left + frac * (err_ah_right - err_ah_left)
+            new_t = round(float(rt) - err_t, 2)
+            new_ah_est = max(0.01, float(rah) - err_ah)
+            new_h = _rel_humi(new_t, new_ah_est)
+            if new_h is None:
+                new_h = round(h0 + a * (h1 - h0), 2)
+            new_h = round(min(100.0, max(0.0, float(new_h))), 2)
+            new_ah = _abs_humi(new_t, new_h)
+            new_dp = calculate_dew_point(new_t, new_h)
+            results.append((int(row["id"]), new_t, new_h, new_ah, new_dp))
+    else:
+        for row, a in zip(gap_rows, alphas):
+            new_t = round(t0 + a * (t1 - t0), 2)
+            new_ah_est = max(0.01, ah0 + a * (ah1 - ah0))
+            new_h = _rel_humi(new_t, new_ah_est)
+            if new_h is None:
+                new_h = round(h0 + a * (h1 - h0), 2)
+            new_h = round(min(100.0, max(0.0, float(new_h))), 2)
+            new_ah = _abs_humi(new_t, new_h)
+            new_dp = calculate_dew_point(new_t, new_h)
+            results.append((int(row["id"]), new_t, new_h, new_ah, new_dp))
+
+    return results
+
+
+def normalize_closed_sensor_gaps(
+    record_id: int,
+    sensor_record: Dict[str, Any],
+    sensors: Optional[List[Dict[str, Any]]] = None,
+    conn: Optional[sqlite3.Connection] = None,
+    max_gap_minutes: float = MAX_GAP_NORMALIZE_MINUTES,
+    max_scan_rows: int = MAX_GAP_NORMALIZE_ROWS,
+) -> int:
+    """
+    Retroactively normalize contiguous calculated rows when a real sensor reading returns.
+
+    Never alters rows where sensor_or_calc_{id} is True (real physical readings).
+    Applies only to gaps with duration <= max_gap_minutes (default 2 hours) bounded by
+    valid real readings on both ends. Returns total number of updated rows.
+    """
+    end_dt = _to_dt(sensor_record.get("timestamp"))
+    if end_dt is None:
+        return 0
+
+    with _connection(conn) as c:
+        if sensors is None:
+            sensors = crud.get_sync(
+                "name_sensor",
+                where={"enabled": 1},
+                order_col="sort_order",
+                order_asc=True,
+                conn=c,
+            )
+
+        existing_cols = {
+            str(r["name"])
+            for r in crud.query_sync("PRAGMA table_info(table_sensor_data);", conn=c)
+            if r.get("name")
+        }
+        candidate_sensors: List[Dict[str, Any]] = []
+        for s in sensors:
+            sid = int(s["id"])
+            if not bool(s.get("is_real", 1)):
+                continue
+            if not bool(sensor_record.get(f"sensor_or_calc_{sid}")):
+                continue
+            if (
+                sensor_record.get(f"temp_{sid}") is None
+                or sensor_record.get(f"humi_{sid}") is None
+            ):
+                continue
+            required = (
+                f"temp_{sid}",
+                f"humi_{sid}",
+                f"a_humi_{sid}",
+                f"dp_{sid}",
+                f"sensor_or_calc_{sid}",
+            )
+            if all(col in existing_cols for col in required):
+                candidate_sensors.append(s)
+
+        if not candidate_sensors:
+            return 0
+
+        # Quick check on the immediately previous row before loading full scan window.
+        prev_one_rows = crud.query_sync(
+            "SELECT * FROM table_sensor_data WHERE id < ? ORDER BY id DESC LIMIT 1;",
+            (int(record_id),),
+            conn=c,
+        )
+        if not prev_one_rows:
+            return 0
+        prev_one = prev_one_rows[0]
+        recovering_sensors = [
+            s
+            for s in candidate_sensors
+            if not bool(prev_one.get(f"sensor_or_calc_{int(s['id'])}"))
+        ]
+        if not recovering_sensors:
+            return 0
+
+        prior_rows = crud.query_sync(
+            "SELECT * FROM table_sensor_data WHERE id < ? ORDER BY id DESC LIMIT ?;",
+            (int(record_id), int(max(1, max_scan_rows))),
+            conn=c,
+        )
+        if not prior_rows:
+            return 0
+
+        periods = _load_periods(c)
+        total_updated = 0
+        max_gap_seconds = max(0.0, float(max_gap_minutes) * 60.0)
+
+        for sensor in recovering_sensors:
+            sid = int(sensor["id"])
+            name = str(sensor.get("name") or f"id={sid}")
+            gap_desc: List[Dict[str, Any]] = []
+            start_row: Optional[Dict[str, Any]] = None
+
+            for row in prior_rows:
+                if bool(row.get(f"sensor_or_calc_{sid}")):
+                    if (
+                        row.get(f"temp_{sid}") is not None
+                        and row.get(f"humi_{sid}") is not None
+                    ):
+                        start_row = row
+                    break
+                gap_desc.append(row)
+
+            if not gap_desc or start_row is None:
+                continue
+
+            start_dt = _to_dt(start_row.get("timestamp"))
+            if start_dt is None or end_dt <= start_dt:
+                continue
+
+            if (end_dt - start_dt).total_seconds() > max_gap_seconds:
+                work_log.debug(
+                    f"Skipped retroactive gap normalization for '{name}' (#{sid}): "
+                    f"gap duration exceeds {max_gap_minutes:.0f} min."
+                )
+                continue
+
+            gap_rows = list(reversed(gap_desc))
+            start_id = int(start_row["id"])
+            use_bridge = _has_gap_mode_or_branch_transition(
+                c, start_id, gap_rows, int(record_id), periods
+            )
+
+            updates = _compute_normalized_gap_values(
+                start_dt=start_dt,
+                end_dt=end_dt,
+                t0=float(start_row[f"temp_{sid}"]),
+                h0=float(start_row[f"humi_{sid}"]),
+                t1=float(sensor_record[f"temp_{sid}"]),
+                h1=float(sensor_record[f"humi_{sid}"]),
+                gap_rows=gap_rows,
+                sid=sid,
+                use_bridge=use_bridge,
+            )
+            if not updates:
+                continue
+
+            sql = (
+                f"UPDATE table_sensor_data "
+                f"SET temp_{sid} = ?, humi_{sid} = ?, a_humi_{sid} = ?, dp_{sid} = ? "
+                f"WHERE id = ? AND COALESCE(sensor_or_calc_{sid}, 0) = 0;"
+            )
+            params = [(t_v, h_v, ah_v, dp_v, rid) for rid, t_v, h_v, ah_v, dp_v in updates]
+            c.executemany(sql, params)
+            total_updated += len(params)
+
+            mode_label = "bridge" if use_bridge else "linear_temp_ah"
+            work_log.info(
+                f"Normalized {len(params)} calculated row(s) for sensor '{name}' (#{sid}) "
+                f"using {mode_label} [{start_row.get('timestamp')} .. {sensor_record.get('timestamp')}]."
+            )
+
+        return total_updated
+

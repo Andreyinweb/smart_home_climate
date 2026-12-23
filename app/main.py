@@ -43,6 +43,7 @@ from app.services.climate_service import (
 )
 from app.services.sensor_restore_service import (
     build_sensor_record,
+    normalize_closed_sensor_gaps,
     run_daily_climate_maintenance,
 )
 from app.services.header_service import refresh_header
@@ -189,6 +190,13 @@ async def lifespan(app: FastAPI):
                     )
                     sensor_record["id"] = now_id
                     await db.upsert("table_sensor_data", [sensor_record])
+
+                    await asyncio.to_thread(
+                        normalize_closed_sensor_gaps,
+                        now_id,
+                        sensor_record,
+                        active_sensors,
+                    )
 
                     invalidate_climate_cache()
                     await asyncio.to_thread(
