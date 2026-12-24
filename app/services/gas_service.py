@@ -29,6 +29,9 @@ _DATETIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 _MIN_INTERVAL_DELTA_T = 1.0
 _FACTOR_MIN = 0.25
 _FACTOR_MAX = 4.0
+# Equivalent to ~15 independent off-state intervals per branch anchoring the
+# radiator-power prior against collinear zeroing while letting real switching dominate.
+_BRANCH_PRIOR_STRENGTH = 15.0
 
 
 def _solve_nonnegative_ridge(
@@ -508,8 +511,7 @@ class GasEngineService:
         scale = y_mean / mean_eff_weight if mean_eff_weight > 1e-9 else (y_mean / sum(weights))
         prior = [max(0.0, w * scale) for w in weights]
 
-        reg = 1e-4 if n_samples >= len(branches) else 1e-2
-        fitted_k = _solve_nonnegative_ridge(x_rows, y_vals, prior, reg=reg)
+        fitted_k = _solve_nonnegative_ridge(x_rows, y_vals, prior, reg=_BRANCH_PRIOR_STRENGTH)
 
         now_str = datetime.now().strftime(_DATETIME_FORMAT)
         analytics: List[Dict[str, Any]] = []

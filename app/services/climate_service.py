@@ -489,7 +489,7 @@ def get_time_difference_str(start_str: str, now_str: str) -> str:
 
 
 MIN_POLL_INTERVAL_SECONDS = 60
-POLL_TARGET_SECOND = 3
+POLL_TARGET_SECOND = 1
 
 
 def calculate_poll_interval(
