@@ -878,12 +878,14 @@ do_reset() {
 }
 
 #################################### Configuration from the environment ####################################
-# ENV_CONFIG=true if at least one project variable is set in the environment (the launcher loaded the config file)
+# ENV_CONFIG=true if at least one non-VERSION project variable is set in the environment
+# (the launcher loaded the config file).
 detect_env_config() {
     local n
     ENV_CONFIG=false
     if [ "$IGNORE_ENV" = true ]; then return 0; fi
     for n in "${REQ_NAMES[@]}" "${OPT_NAMES[@]}"; do
+        if [ "$n" = "VERSION" ]; then continue; fi
         if [ -n "${!n:-}" ]; then
             ENV_CONFIG=true
             return 0
@@ -902,6 +904,7 @@ detect_first_start() {
     fi
     if [ -f "$ENV_FILE" ]; then return 0; fi
     for n in "${REQ_NAMES[@]}" "${OPT_NAMES[@]}"; do
+        if [ "$n" = "VERSION" ]; then continue; fi
         if [ -n "${!n:-}" ]; then return 0; fi
     done
     FIRST_START=true
@@ -941,7 +944,7 @@ resolve_config() {
     # 1. Required: environment -> .env -> env.txt (VERSION checked strictly against SCRIPT_VERSION)
     for n in "${REQ_NAMES[@]}"; do
         if [ "$n" = "VERSION" ]; then
-            check_version_match
+            if [ -z "${VERSION_SOURCE:-}" ]; then check_version_match; fi
             FINAL["VERSION"]="$VERSION"
             continue
         fi
@@ -1196,16 +1199,21 @@ else
 fi
 early_language
 
+# Detect whether configuration comes from the outer environment BEFORE check_version_match
+# sets the shell variable VERSION from .env or run/env.txt.
+detect_env_config
+detect_first_start
+
 # Check VERSION strictly against SCRIPT_VERSION before any action (including -new reset)
 check_version_match
 
 if [ "$MODE_NEW" = true ]; then
     do_reset
     early_language
+    detect_env_config
+    detect_first_start
 fi
 
-detect_env_config
-detect_first_start
 if [ "$FIRST_START" != true ]; then LOG_ALLOWED=true; fi
 
 resolve_config
@@ -1274,6 +1282,8 @@ if [ ! -f "$VENV_PATH/bin/activate" ]; then
         source "$VENV_PATH/bin/activate"
         if [ -f "requirements.txt" ]; then
             pip install -r requirements.txt
+        elif [ -f "run/requirements.txt" ]; then
+            pip install -r run/requirements.txt
         fi
     else
         echo "Virtual environment not created."
